@@ -1,0 +1,13 @@
+server:
+  port: 8080
+spring:
+  threads:
+    virtual:
+      enabled: true
+grpc:
+  gateway:
+    target: localhost:9090
+    plaintext: true
+    descriptor-sets:
+      - classpath:example.pb
+    default-timeout: 10s

@@ -1,0 +1,331 @@
+# gRPC Gateway for Java
+
+[![Java](https://img.shields.io/badge/Java-17+-orange.svg?style=flat&logo=openjdk)](https://openjdk.org)
+[![gRPC](https://img.shields.io/badge/gRPC--Java-1.86-blue.svg?style=flat&logo=grpc)](https://github.com/grpc/grpc-java)
+[![Protobuf](https://img.shields.io/badge/Protobuf-4.33-green.svg?style=flat&logo=protocol-buffers)](https://github.com/protocolbuffers/protobuf)
+[![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.x-6DB33F.svg?style=flat&logo=springboot)](https://spring.io/projects/spring-boot)
+[![Jakarta Servlet](https://img.shields.io/badge/Jakarta_Servlet-6.0-blue.svg?style=flat)](https://jakarta.ee/specifications/servlet/)
+[![License](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
+
+> **⚠️ WARNING: Work In Progress ⚠️**
+>
+> This project is under **active development** and intended for **testing and experimentation**.
+> It has **NOT** been verified in production environments. Breaking changes may occur at any time.
+
+A reverse proxy that translates a RESTful HTTP/JSON API into gRPC, driven by the `google.api.http`
+annotations in your `.proto` files. Your Protocol Buffers stay the single source of truth.
+
+> **Note:** This is a Java implementation of the Go [grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway)
+> and a sibling of [grpc-gateway-rust](https://github.com/RustLangLatam/grpc-gateway-rust). It keeps the same
+> HTTP contract (paths, JSON mapping, error bodies, headers), so clients cannot tell the implementations apart.
+
+---
+
+## 📖 Table of Contents
+
+- [Introduction](#introduction)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Prerequisites](#prerequisites)
+- [Getting Started](#getting-started)
+- [Framework Integration](#framework-integration)
+- [HTTP Mapping Reference](#http-mapping-reference)
+- [Configuration](#configuration)
+- [Examples](#examples)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [License](#license)
+
+---
+
+## Introduction
+
+`grpc-gateway-java` reads your gRPC service definitions and exposes every method that has a
+`google.api.http` annotation as an HTTP/JSON endpoint. It forwards each call to the upstream gRPC
+server.
+
+Unlike the Go and Rust versions, **no code generation step is needed**. Java protobuf descriptors
+carry the HTTP annotations when the program runs, so the gateway builds its routes and transcodes
+messages with `DynamicMessage` and `JsonFormat`. You can feed it:
+
+- **generated stubs**: `LibraryServiceGrpc.getServiceDescriptor()`, or
+- **a descriptor set** (`protoc --include_imports --descriptor_set_out=api.pb`). With this, a Java
+  gateway can proxy services written in Go, Rust, Python or any other language, without their Java
+  classes.
+
+This helps you:
+- **Design API first**: Protocol Buffers are the single source of truth.
+- **Support any client**: browsers, mobile apps and scripts call plain HTTP/JSON.
+- **Skip the boilerplate**: you write no controllers, DTOs or mappers.
+
+## Features
+
+- **JSON transcoding** with the protobuf JSON mapping (lowerCamelCase names, enums as strings,
+  well-known types, `int64` as strings), using the same defaults as grpc-gateway.
+- **Full `google.api.http` support**: `get`/`put`/`post`/`delete`/`patch`/`custom`, `body: "*"`,
+  `body: "field"`, `response_body`, `additional_bindings`, custom verbs (`:archive`) and nested path
+  variables (`{book.name=shelves/*/books/*}`, `{path=**}`).
+- **Query parameters**: scalars, enums, repeated fields, maps (`labels[key]=value`), nested messages
+  (`filter.author=x`), well-known types (`ts=2024-01-02T03:04:05Z`) and `oneof` validation.
+- **All four RPC types**: unary, server streaming, client streaming and bidirectional streaming,
+  with newline-delimited JSON. Flow control requests one upstream message at a time, and the call
+  is cancelled when the HTTP client disconnects.
+- **`google.api.HttpBody`** for raw uploads and streamed downloads.
+- **Rich errors**: `google.rpc.Status` JSON bodies, including `details` such as `ErrorInfo`, and
+  gRPC codes mapped to HTTP statuses.
+- **Content negotiation**: send `Accept: application/x-protobuf` to receive binary protobuf.
+- **Secure defaults**: request-size limit (4 MiB); header allow-list (hop-by-hop and reserved
+  `grpc-*` headers are never forwarded, and `Grpc-Metadata-*` cannot forge `authorization`,
+  `grpcgateway-*` or `x-forwarded-*`); upstream addresses and `DebugInfo` stack traces never reach
+  clients.
+- **Deadlines**: the `Grpc-Timeout` request header is honoured, capped by an optional maximum,
+  with an optional default.
+- **Fails fast**: invalid templates, unknown fields and duplicate bindings are rejected when the
+  gateway is built, not at request time.
+- **Framework-neutral core**: adapters for the Jakarta Servlet API (Spring MVC, Quarkus, Micronaut,
+  Tomcat, Jetty, Undertow) and for the JDK's built-in HTTP server, plus a Spring Boot starter.
+
+## Architecture
+
+| Module | Description |
+|--------|-------------|
+| **[`grpc-gateway-core`](grpc-gateway-core)** | Routing, path templates, transcoding, header mapping and gRPC invocation. Depends only on gRPC and protobuf. Includes `JdkHttpHandler` for a dependency-free standalone server. |
+| **[`grpc-gateway-servlet`](grpc-gateway-servlet)** | `GrpcGatewayFilter` (serves gateway routes and passes every other request down the chain) and `GrpcGatewayServlet` (standalone). |
+| **[`grpc-gateway-spring-boot-starter`](grpc-gateway-spring-boot-starter)** | Auto-configuration that builds the gateway from `grpc.gateway.*` properties and registers the filter. |
+| **[`grpc-gateway-examples`](grpc-gateway-examples)** | A sample library service, a Spring Boot gateway and the end-to-end test suite. |
+
+### Request Flow
+
+```mermaid
+graph LR
+    Client[HTTP Client] --> Adapter["Adapter (Servlet Filter / JDK HttpServer)"]
+    Adapter --> Router[Route matching]
+    Router -->|path + query + body| Transcoder["Transcoder (JSON / protobuf → DynamicMessage)"]
+    Transcoder --> Call[ClientCall]
+    Call -->|HTTP/2| Upstream[Upstream gRPC Service]
+    Upstream -->|messages, headers, trailers| Call
+    Call --> Response["HTTP response (JSON / NDJSON / HttpBody)"]
+```
+
+## Prerequisites
+
+- **Java 17+** (Java 21 recommended so request threads can be virtual threads).
+- **Maven 3.8+** or Gradle.
+- Your `.proto` files import `google/api/annotations.proto`. The definitions ship in
+  `com.google.api.grpc:proto-google-common-protos`, which the gateway already depends on.
+
+## Getting Started
+
+### 1. Annotate your service
+
+```protobuf
+syntax = "proto3";
+package example.v1;
+
+import "google/api/annotations.proto";
+
+service LibraryService {
+  rpc GetBook(GetBookRequest) returns (Book) {
+    option (google.api.http) = {get: "/v1/{name=shelves/*/books/*}"};
+  }
+  rpc CreateBook(CreateBookRequest) returns (Book) {
+    option (google.api.http) = {post: "/v1/{parent=shelves/*}/books" body: "book"};
+  }
+}
+```
+
+### 2. Add the dependency
+
+For Spring Boot:
+
+```xml
+<dependency>
+  <groupId>io.github.rustlanglatam</groupId>
+  <artifactId>grpc-gateway-spring-boot-starter</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+For any other stack, use `grpc-gateway-core` (and `grpc-gateway-servlet` if you run in a servlet
+container), plus a gRPC transport such as `io.grpc:grpc-netty-shaded`.
+
+### 3. Point it at your gRPC server
+
+**Spring Boot** (`application.yml`):
+
+```yaml
+grpc:
+  gateway:
+    target: dns:///library-service:9090
+    plaintext: true
+    descriptor-sets:
+      - classpath:api.pb          # or expose io.grpc.ServiceDescriptor beans
+    default-timeout: 10s
+```
+
+Or register generated services as beans:
+
+```java
+@Bean
+ServiceDescriptor libraryService() {
+  return LibraryServiceGrpc.getServiceDescriptor();
+}
+```
+
+**Plain Java** (no framework):
+
+```java
+ManagedChannel channel = ManagedChannelBuilder.forTarget("localhost:9090").usePlaintext().build();
+
+GrpcGateway gateway = GrpcGateway.builder()
+    .channel(channel)
+    .addService(LibraryServiceGrpc.getServiceDescriptor())
+    .defaultTimeout(Duration.ofSeconds(10))
+    .build();
+
+HttpServer server = HttpServer.create(new InetSocketAddress(8080), 0);
+server.createContext("/", new JdkHttpHandler(gateway));
+server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+server.start();
+```
+
+### 4. Call it
+
+```bash
+curl http://localhost:8080/v1/shelves/1/books/1
+# {"name":"shelves/1/books/1","title":"Dune","author":"Frank Herbert","pageCount":412,...}
+
+curl -X POST http://localhost:8080/v1/shelves/1/books -d '{"title":"Neuromancer"}'
+```
+
+## Framework Integration
+
+The core API is a single call, `GrpcGateway.handle(GatewayExchange)`, which returns `false` when
+no route matches. Each adapter only implements `GatewayExchange`.
+
+| Framework | How |
+|-----------|-----|
+| **Spring Boot (MVC)** | Add the starter. `GrpcGatewayFilter` is registered automatically and shares the server with your controllers, Spring Security and Actuator. Define your own `GrpcGateway` bean to take full control. |
+| **Quarkus** | Add `quarkus-undertow` and register `new GrpcGatewayFilter(gateway)` from a CDI producer or a `@WebFilter` subclass. |
+| **Micronaut** | Use `micronaut-servlet` (Tomcat, Jetty or Undertow) and register `GrpcGatewayFilter`. |
+| **Tomcat / Jetty / Undertow** | Register `GrpcGatewayFilter` or `GrpcGatewayServlet` programmatically. |
+| **No framework** | `JdkHttpHandler` on `com.sun.net.httpserver.HttpServer`. |
+
+Custom adapters (Vert.x, Netty, Helidon, ...) need about 60 lines: see `ServletExchange`.
+
+## HTTP Mapping Reference
+
+### Request binding
+
+| Source | Rule |
+|--------|------|
+| Path variables | Bound to the named field (`{book.name=...}` sets `book.name`). Single-segment variables are fully percent-decoded; multi-segment ones (`**`, `shelves/*`) keep `%2F`. |
+| Body | `body: "*"` maps the whole request; `body: "field"` maps one field. Content types `application/json` or `application/x-protobuf`. Path variables are merged on top. |
+| Query parameters | Used only when the body is not `"*"`. Proto names and JSON names are accepted. Parameters naming a field already bound by the path or body, and unknown parameters, are ignored. |
+| Streaming requests | Client and bidirectional streams read a sequence of JSON objects from the body (newline-delimited or concatenated). |
+
+### Response mapping
+
+| Case | Body |
+|------|------|
+| Unary | The response message (or its `response_body` field) as JSON, `200` by default. The server can override the status by sending an `x-http-code` header. |
+| Server streaming | Newline-delimited JSON: `{"result": {...}}` per message, then `{"error": {...}}` if the stream fails after it has started. |
+| `google.api.HttpBody` | Raw bytes with the message's `content_type`; streamed chunk by chunk. |
+| Errors | `{"code": 5, "message": "...", "details": [...]}` (`google.rpc.Status`). |
+
+### Status codes
+
+| gRPC | HTTP | gRPC | HTTP |
+|------|------|------|------|
+| `OK` | 200 | `RESOURCE_EXHAUSTED` | 429 |
+| `CANCELLED` | 499 | `FAILED_PRECONDITION` | 400 |
+| `UNKNOWN` | 500 | `ABORTED` | 409 |
+| `INVALID_ARGUMENT` | 400 | `OUT_OF_RANGE` | 400 |
+| `DEADLINE_EXCEEDED` | 504 | `UNIMPLEMENTED` | 501 |
+| `NOT_FOUND` | 404 | `INTERNAL` | 500 |
+| `ALREADY_EXISTS` | 409 | `UNAVAILABLE` | 503 |
+| `PERMISSION_DENIED` | 403 | `DATA_LOSS` | 500 |
+| `UNAUTHENTICATED` | 401 | | |
+
+Gateway-side errors: no route → `404`, wrong HTTP method → `405`, oversized body → `413`.
+
+### Headers
+
+| Direction | Rule |
+|-----------|------|
+| HTTP → gRPC | `Grpc-Metadata-Foo` → `foo`; IANA permanent headers (`Accept`, `Cookie`, `User-Agent`, ...) → `grpcgateway-<name>`; `Authorization` → `authorization`; `X-Forwarded-For` / `X-Forwarded-Host` are added. `-Bin` headers are base64-decoded. Other headers, hop-by-hop headers and reserved `grpc-*` keys are dropped. |
+| gRPC → HTTP | Response headers → `Grpc-Metadata-<key>`; trailers → `Grpc-Trailer-<key>` when the request sends `TE: trailers`. |
+| Deadline | `Grpc-Timeout: 500m` (units `H M S m u n`) sets the upstream deadline. |
+
+Replace the incoming rule with `GrpcGateway.builder().headerMapper(name -> ...)`.
+
+## Configuration
+
+| Builder method | Property (`grpc.gateway.*`) | Default |
+|----------------|-----------------------------|---------|
+| `channel(Channel)` | `target`, `plaintext` | — / `false` (TLS) |
+| `addService(...)` | `ServiceDescriptor` beans | — |
+| `addDescriptorSet(InputStream)` | `descriptor-sets` | — |
+| `serviceFilter(Predicate)` | `services` | all services |
+| `unboundMethods(boolean)` | `unbound-methods` | `false` |
+| `maxRequestBytes(long)` | `max-request-size` | `4MB` |
+| `defaultTimeout(Duration)` | `default-timeout` | none |
+| `maxTimeout(Duration)` | `max-timeout` | none (set it for public endpoints) |
+| `jsonPrinter(...)` / `jsonParser(...)` | `json.emit-unpopulated`, `json.discard-unknown`, `json.use-proto-names` | `true`, `true`, `false` |
+
+`addService(descriptor, channel)` sends one service to a different upstream.
+
+### Security notes
+
+- Routes are tried most-specific first (custom verbs, then literal segments, then `*`, then `**`),
+  so `/v1/users/me` wins over `/v1/users/{id}` regardless of declaration order.
+- Like grpc-gateway, request bodies are parsed as JSON whatever their `Content-Type`. If upstream
+  services trust forwarded cookies, enable CSRF protection and CORS in your framework (Spring Security, ...).
+- Request threads block on the upstream call. Set `max-timeout` on public endpoints, and prefer
+  virtual threads (`spring.threads.virtual.enabled=true`).
+
+## Examples
+
+The [`grpc-gateway-examples`](grpc-gateway-examples) module contains a library service that
+exercises every feature: path and query binding, `response_body`, custom verbs, all streaming
+types, `HttpBody` downloads, rich errors and header mapping.
+
+```bash
+mvn install -DskipTests
+
+# Terminal 1: the gRPC server on :9090
+mvn -pl grpc-gateway-examples exec:java -Dexec.mainClass=io.github.rustlanglatam.grpcgateway.example.ExampleGrpcServer
+
+# Terminal 2: the Spring Boot gateway on :8080
+mvn -pl grpc-gateway-examples spring-boot:run
+
+curl 'http://localhost:8080/v1/books?genres=SCIENCE'
+curl http://localhost:8080/v1/shelves/1/books:stream
+curl -X POST http://localhost:8080/v1/chat -d '{"text":"hi"} {"text":"there"}'
+```
+
+The test suite (`mvn test`) starts real gRPC servers and drives the gateway over HTTP, through both
+the JDK adapter and Spring Boot.
+
+## Roadmap
+
+- [ ] OpenAPI (v2/v3) document generation from the same descriptors.
+- [ ] Reactive adapter (Spring WebFlux / Vert.x) with non-blocking backpressure.
+- [ ] WebSocket transport for full-duplex bidirectional streaming.
+- [ ] Field-mask support for `PATCH` bodies (`update_mask` filled from the JSON keys).
+- [ ] Publication to Maven Central.
+- [ ] Benchmarks against the Go and Rust implementations.
+
+## Contributing
+
+Contributions are welcome!
+
+1. Fork the repository.
+2. Create a feature branch.
+3. Add tests for your change.
+4. Run `mvn verify`.
+5. Open a Pull Request.
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

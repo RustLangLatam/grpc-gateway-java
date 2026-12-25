@@ -1,0 +1,2 @@
+io.github.rustlanglatam.grpcgateway.spring.GrpcGatewayAutoConfiguration
+io.github.rustlanglatam.grpcgateway.spring.GrpcGatewayServletAutoConfiguration
