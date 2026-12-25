@@ -4,6 +4,7 @@ import com.google.api.HttpBody;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
+import com.google.protobuf.util.FieldMaskUtil;
 import com.google.rpc.Code;
 import com.google.rpc.ErrorInfo;
 import io.github.rustlanglatam.grpcgateway.example.v1.Book;
@@ -87,7 +88,14 @@ public final class LibraryService extends LibraryServiceGrpc.LibraryServiceImplB
   public void updateBook(UpdateBookRequest request, StreamObserver<Book> observer) {
     Book existing = find(request.getBook().getName(), observer);
     if (existing != null) {
-      Book updated = existing.toBuilder().mergeFrom(request.getBook()).build();
+      Book.Builder builder = existing.toBuilder();
+      if (request.hasUpdateMask()) {
+        FieldMaskUtil.merge(request.getUpdateMask(), request.getBook(), builder,
+            new FieldMaskUtil.MergeOptions().setReplaceRepeatedFields(true));
+      } else {
+        builder.mergeFrom(request.getBook());
+      }
+      Book updated = builder.build();
       put(updated);
       observer.onNext(updated);
       observer.onCompleted();
@@ -183,7 +191,7 @@ public final class LibraryService extends LibraryServiceGrpc.LibraryServiceImplB
 
   @Override
   public void download(DownloadRequest request, StreamObserver<HttpBody> observer) {
-    for (String chunk : List.of("file " + request.getPath() + "\n", "second chunk\n")) {
+    for (String chunk : List.of("file " + request.getPath(), "second chunk")) {
       observer.onNext(HttpBody.newBuilder().setContentType("text/plain")
           .setData(ByteString.copyFrom(chunk, StandardCharsets.UTF_8)).build());
     }
@@ -194,6 +202,11 @@ public final class LibraryService extends LibraryServiceGrpc.LibraryServiceImplB
   public void echo(EchoMessage request, StreamObserver<EchoMessage> observer) {
     observer.onNext(request.toBuilder().putAllMetadata(MetadataInterceptor.current()).build());
     observer.onCompleted();
+  }
+
+  @Override
+  public void hold(Empty request, StreamObserver<Empty> observer) {
+    // Never answers: gRPC releases the call when the client cancels or the deadline expires.
   }
 
   @Override

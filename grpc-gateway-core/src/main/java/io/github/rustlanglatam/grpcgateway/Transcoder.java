@@ -96,7 +96,11 @@ final class Transcoder {
     }
     JsonObject params = new JsonObject();
     for (Map.Entry<String, String> var : pathVars.entrySet()) {
-      assign(params, route.pathFields().get(var.getKey()), List.of(var.getValue()), null);
+      List<FieldDescriptor> chain = route.pathFields().get(var.getKey());
+      boolean repeated = chain.get(chain.size() - 1).isRepeated();
+      // Repeated path variables carry comma-separated values: /v1/items/1,2,3
+      List<String> values = repeated ? List.of(var.getValue().split(",", -1)) : List.of(var.getValue());
+      assign(params, chain, values, null);
     }
     if (!route.body().equals("*")) {
       bindQuery(params, type, rawQuery, route.boundFieldPaths());
@@ -108,7 +112,41 @@ final class Transcoder {
       mergeJson(bound, params.toString());
       builder.mergeFrom(bound.build());
     }
+    inferUpdateMask(route, builder, body, contentType);
     return builder.build();
+  }
+
+  /**
+   * PATCH with a body field and exactly one FieldMask field: an empty mask is filled from the
+   * fields present in the JSON body, so partial updates leave the other fields alone.
+   */
+  private static void inferUpdateMask(Route route, DynamicMessage.Builder builder, byte[] body, String contentType) {
+    if (!route.httpMethod().equals("PATCH") || route.bodyField() == null || body.length == 0 || isProtobuf(contentType)) {
+      return;
+    }
+    List<FieldDescriptor> masks = builder.getDescriptorForType().getFields().stream()
+        .filter(f -> !f.isRepeated() && f.getJavaType() == FieldDescriptor.JavaType.MESSAGE
+            && f.getMessageType().getFullName().equals(FieldMasks.FIELD_MASK))
+        .toList();
+    if (masks.size() != 1) {
+      return;
+    }
+    FieldDescriptor mask = masks.get(0);
+    FieldDescriptor paths = mask.getMessageType().findFieldByName("paths");
+    if (builder.hasField(mask) && ((Message) builder.getField(mask)).getRepeatedFieldCount(paths) > 0) {
+      return;
+    }
+    Descriptor target = route.bodyField().getJavaType() == FieldDescriptor.JavaType.MESSAGE
+        ? route.bodyField().getMessageType() : null;
+    JsonElement json;
+    try {
+      json = JsonParser.parseString(new String(body, StandardCharsets.UTF_8));
+    } catch (JsonParseException e) {
+      throw GatewayException.invalidArgument("invalid JSON body: " + e.getMessage(), e);
+    }
+    Message.Builder value = builder.newBuilderForField(mask);
+    FieldMasks.fromJson(json, target).forEach(p -> value.addRepeatedField(paths, p));
+    builder.setField(mask, value.build());
   }
 
   /** One element of a newline-delimited JSON request stream. */

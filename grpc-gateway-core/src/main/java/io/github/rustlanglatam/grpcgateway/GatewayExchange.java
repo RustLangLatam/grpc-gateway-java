@@ -36,6 +36,22 @@ public interface GatewayExchange {
   /** Commits status and headers; subsequent writes are sent to the client. */
   OutputStream responseBody() throws IOException;
 
+  /**
+   * Sends {@code trailers} as HTTP trailers after the body. Must be called before
+   * {@link #responseBody()}.
+   *
+   * @return {@code false} if this adapter cannot send trailers; the gateway then sends them as headers
+   */
+  default boolean setTrailers(Map<String, String> trailers) {
+    return false;
+  }
+
+  /**
+   * Registers {@code action} to run, from any thread, if the client disconnects before the
+   * exchange completes. Adapters that cannot detect disconnects ignore it.
+   */
+  default void onClientDisconnect(Runnable action) {}
+
   default String header(String lowerCaseName) {
     List<String> values = headers().get(lowerCaseName);
     return values == null || values.isEmpty() ? null : values.get(0);

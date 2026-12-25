@@ -21,6 +21,7 @@
   <modules>
     <module>grpc-gateway-core</module>
     <module>grpc-gateway-servlet</module>
+    <module>grpc-gateway-netty</module>
     <module>grpc-gateway-spring-boot-starter</module>
     <module>grpc-gateway-examples</module>
   </modules>
@@ -46,6 +47,11 @@
       <dependency>
         <groupId>io.github.rustlanglatam</groupId>
         <artifactId>grpc-gateway-servlet</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.rustlanglatam</groupId>
+        <artifactId>grpc-gateway-netty</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

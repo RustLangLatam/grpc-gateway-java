@@ -32,6 +32,7 @@ annotations in your `.proto` files. Your Protocol Buffers stay the single source
 - [HTTP Mapping Reference](#http-mapping-reference)
 - [Configuration](#configuration)
 - [Examples](#examples)
+- [Go Conformance](#go-conformance)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
@@ -64,12 +65,16 @@ This helps you:
   well-known types, `int64` as strings), using the same defaults as grpc-gateway.
 - **Full `google.api.http` support**: `get`/`put`/`post`/`delete`/`patch`/`custom`, `body: "*"`,
   `body: "field"`, `response_body`, `additional_bindings`, custom verbs (`:archive`) and nested path
-  variables (`{book.name=shelves/*/books/*}`, `{path=**}`).
+  variables (`{book.name=shelves/*/books/*}`, `{path=**}`). Rules can also come from a gRPC service
+  config (the `http:` section of the YAML used by Go's `grpc_api_configuration`).
+- **Go grpc-gateway compatible**: Go's own integration suite passes 29/29 on the Netty adapter and
+  28/29 on Servlet (see [Go Conformance](#go-conformance)). Covered behaviour includes `update_mask` inferred from `PATCH` bodies, the
+  form-`POST` fallback for long `GET` queries and real HTTP trailers.
 - **Query parameters**: scalars, enums, repeated fields, maps (`labels[key]=value`), nested messages
   (`filter.author=x`), well-known types (`ts=2024-01-02T03:04:05Z`) and `oneof` validation.
 - **All four RPC types**: unary, server streaming, client streaming and bidirectional streaming,
-  with newline-delimited JSON. Flow control requests one upstream message at a time, and the call
-  is cancelled when the HTTP client disconnects.
+  with newline-delimited JSON. Flow control requests one upstream message at a time, and a stream
+  is cancelled as soon as a write to a disconnected HTTP client fails.
 - **`google.api.HttpBody`** for raw uploads and streamed downloads.
 - **Rich errors**: `google.rpc.Status` JSON bodies, including `details` such as `ErrorInfo`, and
   gRPC codes mapped to HTTP statuses.
@@ -83,7 +88,7 @@ This helps you:
 - **Fails fast**: invalid templates, unknown fields and duplicate bindings are rejected when the
   gateway is built, not at request time.
 - **Framework-neutral core**: adapters for the Jakarta Servlet API (Spring MVC, Quarkus, Micronaut,
-  Tomcat, Jetty, Undertow) and for the JDK's built-in HTTP server, plus a Spring Boot starter.
+  Tomcat, Jetty, Undertow), Netty and the JDK's built-in HTTP server, plus a Spring Boot starter.
 
 ## Architecture
 
@@ -91,6 +96,7 @@ This helps you:
 |--------|-------------|
 | **[`grpc-gateway-core`](grpc-gateway-core)** | Routing, path templates, transcoding, header mapping and gRPC invocation. Depends only on gRPC and protobuf. Includes `JdkHttpHandler` for a dependency-free standalone server. |
 | **[`grpc-gateway-servlet`](grpc-gateway-servlet)** | `GrpcGatewayFilter` (serves gateway routes and passes every other request down the chain) and `GrpcGatewayServlet` (standalone). |
+| **[`grpc-gateway-netty`](grpc-gateway-netty)** | `GrpcGatewayChannelInitializer` for a standalone Netty HTTP/1.1 server. Cancels upstream calls the moment a client disconnects. |
 | **[`grpc-gateway-spring-boot-starter`](grpc-gateway-spring-boot-starter)** | Auto-configuration that builds the gateway from `grpc.gateway.*` properties and registers the filter. |
 | **[`grpc-gateway-examples`](grpc-gateway-examples)** | A sample library service, a Spring Boot gateway and the end-to-end test suite. |
 
@@ -209,9 +215,16 @@ no route matches. Each adapter only implements `GatewayExchange`.
 | **Quarkus** | Add `quarkus-undertow` and register `new GrpcGatewayFilter(gateway)` from a CDI producer or a `@WebFilter` subclass. |
 | **Micronaut** | Use `micronaut-servlet` (Tomcat, Jetty or Undertow) and register `GrpcGatewayFilter`. |
 | **Tomcat / Jetty / Undertow** | Register `GrpcGatewayFilter` or `GrpcGatewayServlet` programmatically. |
+| **Netty** | `grpc-gateway-netty`: add `new GrpcGatewayChannelInitializer(gateway, maxRequestBytes, executor)` as the `childHandler` of a `ServerBootstrap`. |
 | **No framework** | `JdkHttpHandler` on `com.sun.net.httpserver.HttpServer`. |
 
-Custom adapters (Vert.x, Netty, Helidon, ...) need about 60 lines: see `ServletExchange`.
+Custom adapters (Vert.x, Helidon, ...) need about 60 lines: see `ServletExchange`.
+
+**Client disconnects.** Servlet containers (tested on Tomcat 10.1 and Jetty 12, sync and async) and
+the JDK server only notice a closed connection when they write to it. So a unary call whose client
+leaves keeps running until it completes or reaches its deadline; streams stop at their next write.
+The Netty adapter watches the connection and cancels the upstream call immediately. Use it, or set
+`max-timeout`, where abandoned long calls are costly.
 
 ## HTTP Mapping Reference
 
@@ -222,7 +235,10 @@ Custom adapters (Vert.x, Netty, Helidon, ...) need about 60 lines: see `ServletE
 | Path variables | Bound to the named field (`{book.name=...}` sets `book.name`). Single-segment variables are fully percent-decoded; multi-segment ones (`**`, `shelves/*`) keep `%2F`. |
 | Body | `body: "*"` maps the whole request; `body: "field"` maps one field. Content types `application/json` or `application/x-protobuf`. Path variables are merged on top. |
 | Query parameters | Used only when the body is not `"*"`. Proto names and JSON names are accepted. Parameters naming a field already bound by the path or body, and unknown parameters, are ignored. |
-| Streaming requests | Client and bidirectional streams read a sequence of JSON objects from the body (newline-delimited or concatenated). |
+| Repeated path variables | `/v1/items/{ids}` with `/v1/items/1,2,3` sets `ids = [1, 2, 3]`. |
+| `PATCH` field masks | With `body: "field"` and exactly one `google.protobuf.FieldMask` field, an empty mask is filled from the keys present in the JSON body. |
+| Form fallback | A `POST` with `Content-Type: application/x-www-form-urlencoded` on a path that only has a `GET` binding runs that binding, with the form fields as query parameters. `X-HTTP-Method-Override` selects another method. |
+| Streaming requests | Client and bidirectional streams read a sequence of JSON objects from the body (newline-delimited or concatenated). An empty body is a stream of zero messages. |
 
 ### Response mapping
 
@@ -230,7 +246,7 @@ Custom adapters (Vert.x, Netty, Helidon, ...) need about 60 lines: see `ServletE
 |------|------|
 | Unary | The response message (or its `response_body` field) as JSON, `200` by default. The server can override the status by sending an `x-http-code` header. |
 | Server streaming | Newline-delimited JSON: `{"result": {...}}` per message, then `{"error": {...}}` if the stream fails after it has started. |
-| `google.api.HttpBody` | Raw bytes with the message's `content_type`; streamed chunk by chunk. |
+| `google.api.HttpBody` | Raw bytes with the message's `content_type`. Streams are written chunk by chunk, each followed by `\n` and ended by an `{"error": ...}` line on failure, as in Go. |
 | Errors | `{"code": 5, "message": "...", "details": [...]}` (`google.rpc.Status`). |
 
 ### Status codes
@@ -247,14 +263,16 @@ Custom adapters (Vert.x, Netty, Helidon, ...) need about 60 lines: see `ServletE
 | `PERMISSION_DENIED` | 403 | `DATA_LOSS` | 500 |
 | `UNAUTHENTICATED` | 401 | | |
 
-Gateway-side errors: no route → `404`, wrong HTTP method → `405`, oversized body → `413`.
+Gateway-side errors: no route → `404`; a path bound only to other HTTP methods → `501`
+(`UNIMPLEMENTED`, as in Go) with an `Allow` header; oversized body → `413`. `UNAUTHENTICATED`
+responses carry a `WWW-Authenticate` header.
 
 ### Headers
 
 | Direction | Rule |
 |-----------|------|
 | HTTP → gRPC | `Grpc-Metadata-Foo` → `foo`; IANA permanent headers (`Accept`, `Cookie`, `User-Agent`, ...) → `grpcgateway-<name>`; `Authorization` → `authorization`; `X-Forwarded-For` / `X-Forwarded-Host` are added. `-Bin` headers are base64-decoded. Other headers, hop-by-hop headers and reserved `grpc-*` keys are dropped. |
-| gRPC → HTTP | Response headers → `Grpc-Metadata-<key>`; trailers → `Grpc-Trailer-<key>` when the request sends `TE: trailers`. |
+| gRPC → HTTP | Response headers → `Grpc-Metadata-<key>`; trailers → `Grpc-Trailer-<key>` when the request sends `TE: trailers`. The Servlet adapter sends them as real HTTP trailers; the JDK adapter, which cannot, sends them as headers. |
 | Deadline | `Grpc-Timeout: 500m` (units `H M S m u n`) sets the upstream deadline. |
 
 Replace the incoming rule with `GrpcGateway.builder().headerMapper(name -> ...)`.
@@ -266,6 +284,7 @@ Replace the incoming rule with `GrpcGateway.builder().headerMapper(name -> ...)`
 | `channel(Channel)` | `target`, `plaintext` | — / `false` (TLS) |
 | `addService(...)` | `ServiceDescriptor` beans | — |
 | `addDescriptorSet(InputStream)` | `descriptor-sets` | — |
+| `addHttpRules(com.google.api.Http)` | — | annotations only |
 | `serviceFilter(Predicate)` | `services` | all services |
 | `unboundMethods(boolean)` | `unbound-methods` | `false` |
 | `maxRequestBytes(long)` | `max-request-size` | `4MB` |
@@ -281,7 +300,8 @@ Replace the incoming rule with `GrpcGateway.builder().headerMapper(name -> ...)`
   so `/v1/users/me` wins over `/v1/users/{id}` regardless of declaration order.
 - Like grpc-gateway, request bodies are parsed as JSON whatever their `Content-Type`. If upstream
   services trust forwarded cookies, enable CSRF protection and CORS in your framework (Spring Security, ...).
-- Request threads block on the upstream call. Set `max-timeout` on public endpoints, and prefer
+- Request threads block on the upstream call. Except on the Netty adapter, a unary call whose
+  client disconnects keeps running until it completes or hits its deadline. Set `max-timeout` on public endpoints, and prefer
   virtual threads (`spring.threads.virtual.enabled=true`).
 
 ## Examples
@@ -308,12 +328,40 @@ curl -X POST http://localhost:8080/v1/chat -d '{"text":"hi"} {"text":"there"}'
 The test suite (`mvn test`) starts real gRPC servers and drives the gateway over HTTP, through both
 the JDK adapter and Spring Boot.
 
+## Go Conformance
+
+[`conformance/run.sh`](conformance/run.sh) runs the integration suite of
+[grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway/tree/main/examples/internal/integration)
+against this gateway. It clones the Go repository, compiles its example protos (`a_bit_of_everything`,
+`echo_service`, `flow_combination`, `stream`, `response_body_service`, `non_standard_names`,
+`excess_body`, ...) into a descriptor set, and serves them through the Servlet adapter on Tomcat.
+It also loads the YAML-only `UnannotatedEchoService` rules. Go's example gRPC server is the upstream
+and Go's tests are the client.
+
+```bash
+mvn install -DskipTests && ./conformance/run.sh   # needs go and git
+```
+
+The suite runs once per adapter (`ADAPTERS="servlet netty"` by default):
+
+| Adapter | Go tests passed |
+|---------|-----------------|
+| Netty (`grpc-gateway-netty`) | **29 / 29** |
+| Servlet on Tomcat (`grpc-gateway-servlet`) | 28 / 29 |
+
+The Servlet adapter fails only `TestExcessBody`, which expects the upstream call to be cancelled
+while a disconnected client is still waiting for a unary response (see
+[Client disconnects](#framework-integration)). CI runs the suite on every push, and the script fails on
+any failure other than that known one.
+
 ## Roadmap
 
 - [ ] OpenAPI (v2/v3) document generation from the same descriptors.
 - [ ] Reactive adapter (Spring WebFlux / Vert.x) with non-blocking backpressure.
 - [ ] WebSocket transport for full-duplex bidirectional streaming.
-- [ ] Field-mask support for `PATCH` bodies (`update_mask` filled from the JSON keys).
+- [x] Field-mask support for `PATCH` bodies (`update_mask` filled from the JSON keys).
+- [x] Cancel calls as soon as the client disconnects (Netty adapter; 29/29 on Go's suite).
+- [ ] `grpc.gateway.http-rules` property in the Spring Boot starter for service-config YAML.
 - [ ] Publication to Maven Central.
 - [ ] Benchmarks against the Go and Rust implementations.
 

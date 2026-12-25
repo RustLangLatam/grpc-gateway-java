@@ -65,8 +65,14 @@ public final class PathTemplate {
     }
     String body = template.substring(1);
     String verb = null;
-    int colon = body.lastIndexOf(':');
-    if (colon >= 0 && colon > body.lastIndexOf('/') && colon > body.lastIndexOf('}')) {
+    // After a closing variable the verb is everything past the first ':' (it may itself contain
+    // ':', e.g. "{id}:custom:custom"); after a literal segment it is everything past the last ':'.
+    int lastBrace = body.lastIndexOf('}');
+    int lastSlash = body.lastIndexOf('/');
+    int colon = lastBrace > lastSlash
+        ? (body.startsWith(":", lastBrace + 1) ? lastBrace + 1 : -1)
+        : body.lastIndexOf(':') > lastSlash ? body.lastIndexOf(':') : -1;
+    if (colon >= 0) {
       verb = body.substring(colon + 1);
       body = body.substring(0, colon);
       if (verb.isEmpty()) {

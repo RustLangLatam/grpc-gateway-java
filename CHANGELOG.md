@@ -22,6 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Core:** `JdkHttpHandler` adapter for `com.sun.net.httpserver.HttpServer`.
 - **Servlet:** `GrpcGatewayFilter` and `GrpcGatewayServlet` for Jakarta Servlet 6 containers.
 - **Spring Boot:** starter with `grpc.gateway.*` properties and auto-registered filter.
+- **Core:** Go grpc-gateway compatibility, checked with Go's integration suite (`conformance/run.sh`,
+  28/29): `addHttpRules` for service-config rules, `update_mask` inferred on `PATCH`, repeated path
+  variables, verbs containing `:`, form-`POST` fallback and `X-HTTP-Method-Override`,
+  `WWW-Authenticate` on `UNAUTHENTICATED`, empty client streams, and `"details": []` in error bodies.
+- **Netty:** new `grpc-gateway-netty` module (`GrpcGatewayChannelInitializer`) that cancels the
+  upstream call as soon as the client disconnects; passes all 29 tests of Go's suite.
+- **Core:** `GatewayExchange.onClientDisconnect` hook for adapters that can detect disconnects.
+- **Servlet:** real HTTP trailers for `Grpc-Trailer-*` (`GatewayExchange.setTrailers`).
+
+### Changed
+- A path bound only to other HTTP methods returns `501` (`UNIMPLEMENTED`), as in Go, instead of `405`.
+- `HttpBody` stream chunks are followed by `\n`, and failing `HttpBody` streams end with an
+  `{"error": ...}` line, as in Go.
+- Client-streaming bindings no longer require `body: "*"`.
 
 ### Security
 - Gateway-owned metadata keys cannot be forged through `Grpc-Metadata-*` headers.

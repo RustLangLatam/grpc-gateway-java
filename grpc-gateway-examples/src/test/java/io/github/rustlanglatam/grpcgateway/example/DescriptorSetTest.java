@@ -4,6 +4,8 @@ import static io.github.rustlanglatam.grpcgateway.example.GatewayHarness.json;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.google.api.Http;
+import com.google.api.HttpRule;
 import io.github.rustlanglatam.grpcgateway.GrpcGateway;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -24,6 +26,9 @@ class DescriptorSetTest {
         .channel(channel)
         .addDescriptorSet(resource("/example.pb"))
         .serviceFilter("example.v1.LibraryService"::equals)
+        .addHttpRules(Http.newBuilder()
+            .addRules(HttpRule.newBuilder().setSelector("example.v1.LibraryService.Unannotated").setGet("/v1/unannotated/{id}"))
+            .build())
         .build());
   }
 
@@ -47,6 +52,15 @@ class DescriptorSetTest {
 
     assertThat(r.statusCode()).isEqualTo(200);
     assertThat(json(r).get("title").getAsString()).isEqualTo("Cosmos");
+  }
+
+  @Test
+  @DisplayName("rules from a service config (YAML http section) bind methods without annotations")
+  void externalHttpRule_bindsUnannotatedMethod() {
+    HttpResponse<String> r = harness.send("GET", "/v1/unannotated/x1", null);
+
+    assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+    assertThat(json(r).get("id").getAsString()).isEqualTo("x1");
   }
 
   @Test

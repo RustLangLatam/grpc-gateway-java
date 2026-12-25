@@ -3,6 +3,7 @@ package io.github.rustlanglatam.grpcgateway;
 import io.grpc.Metadata;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -136,8 +137,14 @@ public final class HeaderMapping {
 
   /** Writes metadata as HTTP headers with {@code prefix}; reserved {@code grpc-*} keys are skipped. */
   static void writeHeaders(GatewayExchange exchange, Metadata md, String prefix) {
+    toHeaders(md, prefix).forEach(exchange::setHeader);
+  }
+
+  /** Metadata as HTTP header name/value pairs with {@code prefix}; reserved {@code grpc-*} keys are skipped. */
+  static Map<String, String> toHeaders(Metadata md, String prefix) {
+    Map<String, String> out = new LinkedHashMap<>();
     if (md == null) {
-      return;
+      return out;
     }
     for (String key : md.keys()) {
       if (key.startsWith("grpc-")) {
@@ -151,8 +158,9 @@ public final class HeaderMapping {
       } else {
         md.getAll(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER)).forEach(values::add);
       }
-      exchange.setHeader(prefix + key, String.join(", ", values));
+      out.put(prefix + key, String.join(", ", values));
     }
+    return out;
   }
 
   /** Parses a {@code Grpc-Timeout} header value (e.g. {@code 100m}) into nanoseconds. */

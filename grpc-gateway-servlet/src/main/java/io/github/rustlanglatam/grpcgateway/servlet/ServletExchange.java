@@ -79,6 +79,17 @@ public final class ServletExchange implements GatewayExchange {
   }
 
   @Override
+  public boolean setTrailers(Map<String, String> trailers) {
+    Map<String, String> copy = Map.copyOf(trailers);
+    try {
+      response.setTrailerFields(() -> copy);
+      return true;
+    } catch (IllegalStateException unsupported) { // HTTP/1.0 client or response already committed
+      return false;
+    }
+  }
+
+  @Override
   public OutputStream responseBody() throws IOException {
     return response.getOutputStream();
   }

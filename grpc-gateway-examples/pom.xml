@@ -38,6 +38,11 @@
       <artifactId>grpc-netty-shaded</artifactId>
     </dependency>
     <dependency>
+      <groupId>io.github.rustlanglatam</groupId>
+      <artifactId>grpc-gateway-netty</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>

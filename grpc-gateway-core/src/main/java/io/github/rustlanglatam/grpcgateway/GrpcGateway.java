@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.PushbackReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -28,15 +29,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Predicate;
-import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * HTTP/JSON to gRPC reverse proxy driven by {@code google.api.http} annotations read from the
@@ -46,6 +48,8 @@ import java.util.function.Function;
 public final class GrpcGateway {
 
   private static final System.Logger LOG = System.getLogger(GrpcGateway.class.getName());
+  private static final String FORM = "application/x-www-form-urlencoded";
+  private static final byte[] STREAM_DELIMITER = {'\n'};
   private static final Metadata.Key<String> X_HTTP_CODE = Metadata.Key.of("x-http-code", Metadata.ASCII_STRING_MARSHALLER);
 
   private final List<Route> routes;
@@ -80,7 +84,14 @@ public final class GrpcGateway {
    *     fall through to other handlers or call {@link #sendNotFound(GatewayExchange)}
    */
   public boolean handle(GatewayExchange exchange) {
-    String method = exchange.method();
+    // Go's path-length fallback: a form POST may stand in for a GET whose query string is too long.
+    String contentType = exchange.header("content-type");
+    boolean formFallback = exchange.method().equals("POST") && contentType != null
+        && contentType.toLowerCase(Locale.ROOT).startsWith(FORM);
+    String override = exchange.header("x-http-method-override");
+    String method = formFallback && override != null ? override.toUpperCase(Locale.ROOT) : exchange.method();
+    Route fallback = null;
+    Map<String, String> fallbackVariables = null;
     Set<String> allowed = new LinkedHashSet<>();
     boolean malformedPath = false;
     for (Route route : routes) {
@@ -95,14 +106,23 @@ public final class GrpcGateway {
         continue;
       }
       if (route.httpMethod().equals(method)) {
-        invoke(route, variables.get(), exchange);
+        invoke(route, variables.get(), exchange, override != null && formFallback ? formQuery(exchange) : exchange.rawQuery());
         return true;
+      }
+      if (formFallback && fallback == null && route.httpMethod().equals("GET")) {
+        fallback = route;
+        fallbackVariables = variables.get();
       }
       allowed.add(route.httpMethod());
     }
+    if (fallback != null) {
+      invoke(fallback, fallbackVariables, exchange, formQuery(exchange));
+      return true;
+    }
     if (!allowed.isEmpty()) {
+      // Same as Go: Unimplemented (501); Allow lists the methods the path does support.
       exchange.setHeader("Allow", String.join(", ", allowed));
-      sendError(exchange, new GatewayException(Status.UNIMPLEMENTED.withDescription("Method Not Allowed"), 405));
+      sendError(exchange, new GatewayException(Status.UNIMPLEMENTED.withDescription("Method Not Allowed")));
       return true;
     }
     if (malformedPath) {
@@ -110,6 +130,20 @@ public final class GrpcGateway {
       return true;
     }
     return false;
+  }
+
+  /** URL query plus the form-encoded body, for the form POST fallback. */
+  private String formQuery(GatewayExchange exchange) {
+    String form;
+    try {
+      // Not closed: the body stays open (and now empty) for the request transcoding that follows.
+      form = new String(new LimitedInputStream(exchange.requestBody(), maxRequestBytes).readAllBytes(),
+          StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      throw GatewayException.invalidArgument("failed to read form body", e);
+    }
+    String query = exchange.rawQuery();
+    return query == null || query.isEmpty() ? form : form.isEmpty() ? query : query + "&" + form;
   }
 
   /** Writes a 404 response with a {@code google.rpc.Status} JSON body. */
@@ -165,15 +199,17 @@ public final class GrpcGateway {
     }
   }
 
-  private void invoke(Route route, Map<String, String> variables, GatewayExchange exchange) {
+  private void invoke(Route route, Map<String, String> variables, GatewayExchange exchange, String rawQuery) {
     ClientCall<DynamicMessage, DynamicMessage> call = null;
     QueueingListener listener = new QueueingListener();
     try {
       Metadata metadata = HeaderMapping.toMetadata(exchange, headerMapper);
       call = route.channel().newCall(route.grpcMethod(), callOptions(exchange));
+      ClientCall<DynamicMessage, DynamicMessage> started = call;
+      exchange.onClientDisconnect(() -> started.cancel("HTTP client disconnected", null));
       call.start(listener, metadata);
       call.request(1);
-      sendRequest(route, variables, exchange, call);
+      sendRequest(route, variables, exchange, call, rawQuery);
       call.halfClose();
       if (route.method().isServerStreaming()) {
         writeStream(route, exchange, call, listener);
@@ -203,16 +239,25 @@ public final class GrpcGateway {
   }
 
   private void sendRequest(Route route, Map<String, String> variables, GatewayExchange exchange,
-      ClientCall<DynamicMessage, DynamicMessage> call) {
+      ClientCall<DynamicMessage, DynamicMessage> call, String rawQuery) {
     String contentType = exchange.header("content-type");
     try (InputStream in = new LimitedInputStream(exchange.requestBody(), maxRequestBytes)) {
       if (!route.method().isClientStreaming()) {
-        call.sendMessage(transcoder.toRequestMessage(route, in.readAllBytes(), contentType, variables, exchange.rawQuery()));
+        call.sendMessage(transcoder.toRequestMessage(route, in.readAllBytes(), contentType, variables, rawQuery));
         return;
       }
       // ponytail: maxRequestBytes caps the whole stream; per-message limits if long uploads are needed.
       Descriptor type = route.method().getInputType();
-      JsonStreamParser parser = new JsonStreamParser(new InputStreamReader(in, StandardCharsets.UTF_8));
+      PushbackReader reader = new PushbackReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+      int first;
+      do {
+        first = reader.read();
+      } while (first != -1 && Character.isWhitespace(first));
+      if (first == -1) {
+        return; // empty body: a stream of zero messages
+      }
+      reader.unread(first);
+      JsonStreamParser parser = new JsonStreamParser(reader);
       while (parser.hasNext()) {
         call.sendMessage(transcoder.toStreamMessage(type, parser.next()));
       }
@@ -272,6 +317,9 @@ public final class GrpcGateway {
             out = exchange.responseBody();
           }
           out.write(json ? transcoder.encodeStreamResult(chunk) : chunk.bytes());
+          if (!json) {
+            out.write(STREAM_DELIMITER); // Go writes the delimiter after HttpBody chunks too
+          }
           out.flush();
         } catch (IOException clientGone) {
           call.cancel("HTTP client disconnected", clientGone);
@@ -286,8 +334,8 @@ public final class GrpcGateway {
           write(exchange, new byte[0]);
         } else if (out == null) {
           writeError(exchange, closed.status(), headers, closed.trailers());
-        } else if (!closed.status().isOk() && json) {
-          // ponytail: a failing HttpBody stream just ends; aborting the connection needs adapter support.
+        } else if (!closed.status().isOk()) {
+          // As in Go, HttpBody streams also end with an {"error": ...} chunk.
           try {
             out.write(transcoder.encodeStreamError(closed.status(), closed.trailers()));
             out.flush();
@@ -322,8 +370,17 @@ public final class GrpcGateway {
   private static void writeMetadata(GatewayExchange exchange, Metadata headers, Metadata trailers) {
     HeaderMapping.writeHeaders(exchange, headers, HeaderMapping.OUTGOING_HEADER_PREFIX);
     String te = exchange.header("te");
-    if (te != null && te.contains("trailers")) {
-      HeaderMapping.writeHeaders(exchange, trailers, HeaderMapping.OUTGOING_TRAILER_PREFIX);
+    if (te == null || !te.contains("trailers")) {
+      return;
+    }
+    Map<String, String> out = HeaderMapping.toHeaders(trailers, HeaderMapping.OUTGOING_TRAILER_PREFIX);
+    if (out.isEmpty()) {
+      return;
+    }
+    if (exchange.setTrailers(out)) {
+      exchange.setHeader("Trailer", String.join(", ", out.keySet()));
+    } else {
+      out.forEach(exchange::setHeader);
     }
   }
 
@@ -338,6 +395,9 @@ public final class GrpcGateway {
 
   private void writeError(GatewayExchange exchange, Status status, int httpStatus, Metadata headers, Metadata trailers) {
     exchange.setStatus(httpStatus);
+    if (status.getCode() == Status.Code.UNAUTHENTICATED) {
+      exchange.setHeader("WWW-Authenticate", status.getDescription() == null ? "" : status.getDescription());
+    }
     writeMetadata(exchange, headers, trailers);
     exchange.setHeader("Content-Type", Transcoder.JSON);
     write(exchange, transcoder.encodeError(status, trailers).getBytes(StandardCharsets.UTF_8));
@@ -395,6 +455,7 @@ public final class GrpcGateway {
 
     private final List<Registration> services = new ArrayList<>();
     private final List<byte[]> descriptorSets = new ArrayList<>();
+    private final Map<String, List<HttpRule>> externalRules = new LinkedHashMap<>();
     private Channel channel;
     private Predicate<String> serviceFilter = name -> true;
     private boolean unboundMethods;
@@ -449,6 +510,21 @@ public final class GrpcGateway {
     }
 
     /** Restricts exposed services by fully-qualified proto name. */
+    /**
+     * Adds HTTP rules from a service config ({@code google.api.Http}, the {@code http:} section of
+     * a gRPC API configuration YAML), keyed by each rule's {@code selector}. They are bound in
+     * addition to any {@code google.api.http} annotation on the method.
+     */
+    public Builder addHttpRules(com.google.api.Http http) {
+      for (HttpRule rule : http.getRulesList()) {
+        if (rule.getSelector().isEmpty()) {
+          throw new IllegalArgumentException("http rule without selector: " + rule);
+        }
+        externalRules.computeIfAbsent(rule.getSelector(), k -> new ArrayList<>()).add(rule);
+      }
+      return this;
+    }
+
     public Builder serviceFilter(Predicate<String> filter) {
       this.serviceFilter = Objects.requireNonNull(filter, "filter");
       return this;
@@ -531,7 +607,7 @@ public final class GrpcGateway {
       DescriptorSets.closure(files).forEach(f -> registry.add(f.getMessageTypes()));
       TypeRegistry types = registry.build();
       Transcoder transcoder = new Transcoder(withRegistry(printer, types), withRegistry(parser, types),
-          JsonFormat.printer().omittingInsignificantWhitespace().usingTypeRegistry(types));
+          JsonFormat.printer().alwaysPrintFieldsWithNoPresence().omittingInsignificantWhitespace().usingTypeRegistry(types));
       List<Route> ordered = new ArrayList<>(seen.values());
       ordered.sort(Route.MOST_SPECIFIC_FIRST);
       return new GrpcGateway(this, ordered, transcoder);
@@ -539,8 +615,12 @@ public final class GrpcGateway {
 
     private List<Route> routesFor(MethodDescriptor m, Channel ch) {
       List<Route> out = new ArrayList<>();
-      HttpRule rule = DescriptorSets.httpRule(m);
-      if (rule != null) {
+      List<HttpRule> rules = new ArrayList<>(externalRules.getOrDefault(m.getFullName(), List.of()));
+      HttpRule annotation = DescriptorSets.httpRule(m);
+      if (annotation != null) {
+        rules.add(annotation);
+      }
+      for (HttpRule rule : rules) {
         addRule(out, rule, m, ch);
         for (HttpRule extra : rule.getAdditionalBindingsList()) {
           if (extra.getAdditionalBindingsCount() > 0) {
@@ -548,7 +628,8 @@ public final class GrpcGateway {
           }
           addRule(out, extra, m, ch);
         }
-      } else if (unboundMethods) {
+      }
+      if (rules.isEmpty() && unboundMethods) {
         out.add(Route.create("POST", "/" + m.getService().getFullName() + "/" + m.getName(), "*", null, m, ch));
       }
       return out;

@@ -52,8 +52,8 @@ record Route(
         throw new IllegalArgumentException("path variable '" + fp + "' not found in " + in.getFullName() + " for " + where);
       }
       FieldDescriptor leaf = chain.get(chain.size() - 1);
-      if (leaf.isRepeated() || (leaf.getJavaType() == FieldDescriptor.JavaType.MESSAGE && !isWellKnown(leaf.getMessageType()))) {
-        throw new IllegalArgumentException("path variable '" + fp + "' must be a singular scalar in " + where);
+      if (leaf.isMapField() || (leaf.getJavaType() == FieldDescriptor.JavaType.MESSAGE && !isWellKnown(leaf.getMessageType()))) {
+        throw new IllegalArgumentException("path variable '" + fp + "' must be a scalar or repeated scalar in " + where);
       }
       pathFields.put(fp, chain);
     }
@@ -72,9 +72,9 @@ record Route(
         throw new IllegalArgumentException("response_body field '" + responseBody + "' not found for " + where);
       }
     }
-    if (method.isClientStreaming() && (!normalizedBody.equals("*") || !pathFields.isEmpty())) {
-      throw new IllegalArgumentException(
-          "client streaming method requires body \"*\" and no path variables: " + where);
+    if (method.isClientStreaming() && !pathFields.isEmpty()) {
+      // The request body is the message stream; there is no single message to bind variables to.
+      throw new IllegalArgumentException("client streaming method cannot bind path variables: " + where);
     }
     var grpcMethod = io.grpc.MethodDescriptor.<DynamicMessage, DynamicMessage>newBuilder()
         .setType(methodType(method))

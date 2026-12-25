@@ -111,14 +111,14 @@ class GatewayIntegrationTest {
     }
 
     @Test
-    @DisplayName("custom verb matches only its method; others get 405")
+    @DisplayName("custom verb matches only its method; others get 501 like Go")
     void archiveBook_customVerb() {
       HttpResponse<String> ok = send("POST", "/v1/shelves/1/books/1:archive", "{}");
       HttpResponse<String> wrongMethod = send("PUT", "/v1/shelves/1/books/1:archive", "{}");
 
       assertThat(ok.statusCode()).as(ok.body()).isEqualTo(200);
       assertThat(ok.body()).contains("archived");
-      assertThat(wrongMethod.statusCode()).isEqualTo(405);
+      assertThat(wrongMethod.statusCode()).isEqualTo(501);
       assertThat(wrongMethod.headers().firstValue("allow").orElseThrow()).contains("POST");
       assertThat(json(wrongMethod).get("code").getAsInt()).isEqualTo(12);
     }
@@ -299,6 +299,51 @@ class GatewayIntegrationTest {
 
       assertThat(with.headers().firstValue("grpc-trailer-x-trailer-info")).hasValue("done");
       assertThat(without.headers().firstValue("grpc-trailer-x-trailer-info")).isEmpty();
+    }
+  }
+
+  @Nested
+  @DisplayName("Go grpc-gateway compatibility")
+  class GoCompatibility {
+
+    @Test
+    @DisplayName("PATCH infers update_mask from the body, so listed fields are replaced and others kept")
+    void updateBook_infersFieldMask() {
+      HttpResponse<String> r = send("PATCH", "/v1/shelves/1/books/1", "{\"tags\":[]}");
+
+      assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+      assertThat(json(r).getAsJsonArray("tags")).isEmpty();
+      assertThat(json(r).get("title").getAsString()).isEqualTo("Dune");
+    }
+
+    @Test
+    @DisplayName("repeated path variables take comma-separated values")
+    void echo_repeatedPathVariable() {
+      HttpResponse<String> r = send("GET", "/v1/echo/a/values/1,2,3", null);
+
+      assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+      assertThat(json(r).getAsJsonArray("values").toString()).isEqualTo("[1,2,3]");
+    }
+
+    @Test
+    @DisplayName("a form POST falls back to the GET binding with form fields as query parameters")
+    void formPost_fallsBackToGet() {
+      HttpResponse<String> r = send("POST", "/v1/echo/abc?flag=true", "num=7",
+          "Content-Type", "application/x-www-form-urlencoded");
+
+      assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+      assertThat(json(r).get("id").getAsString()).isEqualTo("abc");
+      assertThat(json(r).get("num").getAsString()).isEqualTo("7");
+      assertThat(json(r).get("flag").getAsBoolean()).isTrue();
+    }
+
+    @Test
+    @DisplayName("an empty body opens a client stream with zero messages")
+    void chat_emptyBody_isEmptyStream() {
+      HttpResponse<String> r = send("POST", "/v1/chat", "");
+
+      assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+      assertThat(r.body()).isEmpty();
     }
   }
 

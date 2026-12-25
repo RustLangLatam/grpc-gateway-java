@@ -25,6 +25,8 @@ class PathTemplateTest {
       "/v1/{path=**}              | /v1                        | path=",
       "/v1/{a}/x/{b=**}/end       | /v1/1/x/2/3/end            | a=1;b=2/3",
       "/v1/{name=*}:archive       | /v1/n1:archive             | name=n1",
+      "/v1/{uuid}:custom:custom   | /v1/u1:custom:custom       | uuid=u1",
+      "/v1/a:b:verb               | /v1/a:b:verb               | ''",
       "/v1/{a.b.c}                | /v1/deep                   | a.b.c=deep",
       "/v1/*/fixed                | /v1/any/fixed              | ''",
   })
