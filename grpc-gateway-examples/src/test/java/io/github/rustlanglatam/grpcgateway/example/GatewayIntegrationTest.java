@@ -73,6 +73,15 @@ class GatewayIntegrationTest {
     }
 
     @Test
+    @DisplayName("unset message fields print as null, as Go's protojson EmitUnpopulated")
+    void getBook_unsetMessageField_printsNull() {
+      HttpResponse<String> r = send("GET", "/v1/shelves/1/books/1", null);
+
+      assertThat(json(r).has("published")).isTrue();
+      assertThat(json(r).get("published").isJsonNull()).isTrue();
+    }
+
+    @Test
     @DisplayName("response_body returns only the selected field")
     void getBookTitle_returnsField() {
       HttpResponse<String> r = send("GET", "/v1/shelves/1/books/1/title", null);

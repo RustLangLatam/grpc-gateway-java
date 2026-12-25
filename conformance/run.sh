@@ -33,7 +33,7 @@ for jar in $(tr ':' '\n' < "$WORK/cp.txt" | grep -E 'proto-google-common-protos|
   unzip -qo "$jar" 'google/*.proto' 'google/*/*.proto' 'google/*/*/*.proto' -d "$INC" 2>/dev/null || true
 done
 (cd "$GO" && "$PROTOC" -I . -I "$INC" --include_imports --descriptor_set_out="$WORK/go-examples.pb" \
-  $(find examples/internal/proto -name '*.proto' | sort))
+  $(find examples/internal/proto examples/internal/helloworld -name '*.proto' | sort))
 
 # Known gaps per adapter. Servlet and JDK handlers cannot see an idle client disconnect, so they do
 # not cancel the upstream call in TestExcessBody (see README, Go Conformance). Netty has no gap.

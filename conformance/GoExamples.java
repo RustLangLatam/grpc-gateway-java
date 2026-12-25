@@ -170,7 +170,11 @@ public class GoExamples {
       f = current.findFieldByName(name);
       current = f.getJavaType() == FieldDescriptor.JavaType.MESSAGE ? f.getMessageType() : null;
     }
+    if (current != null && current.getFullName().startsWith("google.protobuf.") && current.findFieldByName("value") != null) {
+      f = current.findFieldByName("value"); // wrapper types bind like the value they wrap
+    }
     return switch (f.getJavaType()) {
+      case BYTE_STRING -> "aGk=";
       case ENUM -> f.getEnumType().getValues().get(f.getEnumType().getValues().size() - 1).getName();
       case INT, LONG -> "7";
       case FLOAT, DOUBLE -> "1.5";
@@ -201,7 +205,9 @@ public class GoExamples {
         String all = "{\"stringValue\":\"s\",\"int32Value\":-1,\"int64Value\":\"-2\",\"floatValue\":1.5,"
             + "\"doubleValue\":2.5,\"boolValue\":true,\"uint32Value\":3,\"uint64Value\":\"4\",\"bytesValue\":\"aGk=\"}";
         sameJson("wrappers echo every type", send(base, "POST", "/v1/example/wrappers", all), all);
-        sameJson("wrappers left empty stay absent", send(base, "POST", "/v1/example/wrappers", "{}"), "{}");
+        // As Go's protojson EmitUnpopulated: unset message fields, wrappers included, print as null.
+        sameJson("wrappers left empty print as null", send(base, "POST", "/v1/example/wrappers", "{}"),
+            "{\"stringValue\":null,\"int32Value\":null,\"int64Value\":null,\"floatValue\":null,\"doubleValue\":null,\"boolValue\":null,\"uint32Value\":null,\"uint64Value\":null,\"bytesValue\":null}");
         sameJson("StringValue body", send(base, "POST", "/v1/testString", "\"foo\""), "\"foo\"");
         sameJson("Int32Value body", send(base, "POST", "/v1/testInt32", "-5"), "-5");
         sameJson("Int64Value as string", send(base, "POST", "/v1/testInt64", "\"9007199254740993\""),
@@ -240,6 +246,23 @@ public class GoExamples {
             "{\"customerId\":\"c1\"} {\"customerId\":\"c2\"}");
         expect("opaque bidi stream gets one line per message",
             activity.statusCode() == 200 && activity.body().lines().count() == 2, activity);
+      }
+      case "Greeter" -> {
+        String[][] cases = {
+            {"strval", "s", "strVal", "\"s\""}, {"floatval", "1.5", "floatVal", "1.5"},
+            {"doubleval", "2.5", "doubleVal", "2.5"}, {"boolval", "true", "boolVal", "true"},
+            {"bytesval", "aGk=", "bytesVal", "\"aGk=\""}, {"bytesval", "aGk", "bytesVal", "\"aGk=\""},
+            {"int32val", "-3", "int32Val", "-3"}, {"uint32val", "3", "uint32Val", "3"},
+            {"int64val", "-4", "int64Val", "\"-4\""}, {"uint64val", "4", "uint64Val", "\"4\""}};
+        for (String[] c : cases) {
+          HttpResponse<String> r = send(base, "GET", "/say/" + c[0] + "/" + c[1], null);
+          JsonElement got = r.statusCode() == 200
+              ? JsonParser.parseString(str(json(r), "message")).getAsJsonObject().get(c[2]) : null;
+          expect("helloworld wrapper path variable " + c[2] + "=" + c[1],
+              got != null && got.equals(JsonParser.parseString(c[3])), r);
+        }
+        HttpResponse<String> invalid = send(base, "GET", "/say/int32val/x", null);
+        expect("helloworld invalid wrapper value is 400", invalid.statusCode() == 400, invalid);
       }
       case "Camel_Case_service" -> {
         HttpResponse<String> r = send(base, "POST", "/v1/camel_case/books", "{\"title\":\"t\"}");
@@ -412,6 +435,11 @@ public class GoExamples {
     }
     try {
       DynamicMessage.Builder b = DynamicMessage.newBuilder(out);
+      if (out.getFullName().equals("grpc.gateway.examples.internal.helloworld.HelloReply")) {
+        // Greeter replies with a string: put the request it received there, so the HTTP side can check it.
+        return b.setField(out.findFieldByName("message"),
+            JsonFormat.printer().usingTypeRegistry(types).omittingInsignificantWhitespace().print(in)).build();
+      }
       JsonFormat.parser().ignoringUnknownFields().usingTypeRegistry(types)
           .merge(JsonFormat.printer().usingTypeRegistry(types).print(in), b);
       return b.build();

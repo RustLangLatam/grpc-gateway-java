@@ -12,10 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in Go, instead of failing with 500.
 - **Core:** an unknown enum name in a path or query parameter is rejected with 400, as in Go, instead
   of being dropped silently. Unknown names in JSON bodies are still ignored, as Go's `DiscardUnknown`.
+- **Core:** unset message fields (and proto2 optional scalars) print as `null` when unpopulated
+  fields are printed, as Go's `protojson` with `EmitUnpopulated`. `JsonFormat` left them out.
 
 ### Added
-- **Conformance:** `conformance/GoExamples.java` checks every binding of the 17 Go example services
-  that Go's integration suite does not cover, against an echo server built from the descriptors.
+- **Conformance:** `conformance/GoExamples.java` checks every binding of the 18 Go example services
+  that Go's integration suite does not cover (helloworld included), against an echo server built
+  from the descriptors, and `conformance/browser.sh` runs Go's browser tests (`swagger-client` in
+  Chromium through Playwright).
 - **Core:** runtime HTTP/JSON to gRPC transcoding from protobuf descriptors (generated stubs or
   `FileDescriptorSet`), with no code generation step.
 - **Core:** full `google.api.http` support: all verbs, `custom`, `body`, `response_body`,

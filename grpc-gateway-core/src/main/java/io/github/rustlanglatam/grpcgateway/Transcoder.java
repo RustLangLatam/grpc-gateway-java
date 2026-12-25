@@ -40,11 +40,19 @@ final class Transcoder {
   private final JsonFormat.Printer printer;
   private final JsonFormat.Parser parser;
   private final JsonFormat.Printer errorPrinter;
+  /** Whether {@link #printer} prints unpopulated fields, and with which key: then they print as null too. */
+  private final boolean emitNulls;
+  private final boolean protoNames;
 
   Transcoder(JsonFormat.Printer printer, JsonFormat.Parser parser, JsonFormat.Printer errorPrinter) {
     this.printer = printer;
     this.parser = parser;
     this.errorPrinter = errorPrinter;
+    // JsonFormat.Printer has no getters: probe it once with a message whose fields are all unset.
+    JsonObject probe = JsonParser.parseString(print(printer, com.google.protobuf.Field.getDefaultInstance()))
+        .getAsJsonObject();
+    this.emitNulls = probe.size() > 0;
+    this.protoNames = probe.has("type_url");
   }
 
   /**
@@ -337,7 +345,7 @@ final class Transcoder {
     if (f.getJavaType() == FieldDescriptor.JavaType.MESSAGE && !f.isRepeated()) {
       return encode((Message) msg.getField(f), protobuf);
     }
-    JsonObject whole = JsonParser.parseString(print(printer, msg)).getAsJsonObject();
+    JsonObject whole = JsonParser.parseString(printJson(msg)).getAsJsonObject();
     JsonElement value = whole.has(f.getJsonName()) ? whole.get(f.getJsonName()) : whole.get(f.getName());
     return new Encoded(JSON, String.valueOf(value).getBytes(StandardCharsets.UTF_8));
   }
@@ -352,7 +360,94 @@ final class Transcoder {
     if (protobuf) {
       return new Encoded(PROTOBUF, msg.toByteArray());
     }
-    return new Encoded(JSON, print(printer, msg).getBytes(StandardCharsets.UTF_8));
+    return new Encoded(JSON, printJson(msg).getBytes(StandardCharsets.UTF_8));
+  }
+
+  /**
+   * The response JSON. Like Go's protojson {@code EmitUnpopulated}, unset fields with presence outside
+   * any oneof print as null; JsonFormat leaves them out.
+   */
+  private String printJson(Message msg) {
+    String json = print(printer, msg);
+    if (!emitNulls || !needsNulls(msg)) {
+      return json;
+    }
+    JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+    addNulls(msg, root);
+    return root.toString();
+  }
+
+  private static boolean isWellKnown(Descriptor d) {
+    return d.getFullName().startsWith("google.protobuf.");
+  }
+
+  private static boolean needsNulls(Message msg) {
+    if (isWellKnown(msg.getDescriptorForType())) {
+      return false;
+    }
+    for (FieldDescriptor f : msg.getDescriptorForType().getFields()) {
+      if (f.getContainingOneof() != null) {
+        continue;
+      }
+      if (f.isRepeated()) {
+        if (f.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
+          for (Object item : (List<?>) msg.getField(f)) {
+            Message m = f.isMapField() ? mapValue((Message) item) : (Message) item;
+            if (m != null && needsNulls(m)) {
+              return true;
+            }
+          }
+        }
+      } else if (f.hasPresence() && !msg.hasField(f)) {
+        return true;
+      } else if (f.getJavaType() == FieldDescriptor.JavaType.MESSAGE && needsNulls((Message) msg.getField(f))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private void addNulls(Message msg, JsonObject json) {
+    if (isWellKnown(msg.getDescriptorForType())) {
+      return;
+    }
+    for (FieldDescriptor f : msg.getDescriptorForType().getFields()) {
+      if (f.getContainingOneof() != null) { // real oneofs and proto3 optional's synthetic ones
+        continue;
+      }
+      String key = protoNames ? f.getName() : f.getJsonName();
+      JsonElement node = json.get(key);
+      if (f.isRepeated()) {
+        if (f.getJavaType() != FieldDescriptor.JavaType.MESSAGE || node == null) {
+          continue;
+        }
+        List<?> items = (List<?>) msg.getField(f);
+        for (int i = 0; i < items.size(); i++) {
+          Message item = (Message) items.get(i);
+          if (f.isMapField()) {
+            Object k = item.getField(item.getDescriptorForType().findFieldByName("key"));
+            JsonElement v = node.getAsJsonObject().get(String.valueOf(k));
+            if (v != null && v.isJsonObject() && mapValue(item) != null) {
+              addNulls(mapValue(item), v.getAsJsonObject());
+            }
+          } else if (node.getAsJsonArray().get(i).isJsonObject()) {
+            addNulls(item, node.getAsJsonArray().get(i).getAsJsonObject());
+          }
+        }
+      } else if (!f.hasPresence()) {
+        continue;
+      } else if (!msg.hasField(f)) {
+        json.add(key, com.google.gson.JsonNull.INSTANCE);
+      } else if (f.getJavaType() == FieldDescriptor.JavaType.MESSAGE && node != null && node.isJsonObject()) {
+        addNulls((Message) msg.getField(f), node.getAsJsonObject());
+      }
+    }
+  }
+
+  /** The value of a map entry when it is a message, else null. */
+  private static Message mapValue(Message entry) {
+    FieldDescriptor v = entry.getDescriptorForType().findFieldByName("value");
+    return v.getJavaType() == FieldDescriptor.JavaType.MESSAGE ? (Message) entry.getField(v) : null;
   }
 
   /** {@code {"result": ...}} line of a newline-delimited JSON server stream. */

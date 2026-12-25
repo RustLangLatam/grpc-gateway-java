@@ -62,7 +62,8 @@ This helps you:
 ## Features
 
 - **JSON transcoding** with the protobuf JSON mapping (lowerCamelCase names, enums as strings,
-  well-known types, `int64` as strings), using the same defaults as grpc-gateway.
+  well-known types, `int64` as strings), using the same defaults as grpc-gateway: unpopulated
+  fields are printed, unset message fields as `null` like Go's `protojson`.
 - **Full `google.api.http` support**: `get`/`put`/`post`/`delete`/`patch`/`custom`, `body: "*"`,
   `body: "field"`, `response_body`, `additional_bindings`, custom verbs (`:archive`) and nested path
   variables (`{book.name=shelves/*/books/*}`, `{path=**}`). Rules can also come from a gRPC service
@@ -385,6 +386,7 @@ To reproduce it (needs `go` and `git`):
 
 ```bash
 mvn install -DskipTests && ./conformance/run.sh   # ADAPTERS="servlet netty" by default
+./conformance/browser.sh                          # Go's browser tests; needs node, PAGE_PORT if :8000 is taken
 ```
 
 The script:
@@ -398,20 +400,29 @@ The script:
 Go's suite covers only the 8 example services that have a Go server. The other 17 services of
 `examples/internal/proto` (`WrappersService`, `OpaqueEcommerceService`, `Camel_Case_service`,
 `GenerateUnboundMethodsEchoService`, the visibility, OpenAPI-merge and template services, ...) have
-no server and no HTTP tests in Go: most of them exist to test Go's OpenAPI generator. After the
-suite, the script also runs `conformance/GoExamples.java` on them:
+no server and no HTTP tests in Go: most of them exist to test Go's OpenAPI generator. Neither does
+`examples/internal/helloworld`, whose path variables are wrapper types (`/say/int64val/{int64Val}`).
+After the suite, the script runs `conformance/GoExamples.java` on these 18:
 
 - an echo server built from the descriptors answers every method;
-- each of their 33 bindings gets a real HTTP request built from its template, and the values sent
+- each of their 43 bindings gets a real HTTP request built from its template, and the values sent
   in the path must come back;
 - value-level checks cover every wrapper type as a body (`"foo"`, `-5`, `"18446744073709551615"`,
-  ...), the opaque API's nested path variables, body fields and three kinds of stream, enum path
-  variables by name and by number, and unbound methods.
+  ...) and as a path variable, the opaque API's nested path variables, body fields and three kinds
+  of stream, enum path variables by name and by number, and unbound methods.
 
 Writing it found two differences from Go, both fixed: a missing proto2 `required` field in the body
 returned 500 instead of 400, and an unknown enum name in a path or query parameter was dropped
 instead of rejected with 400. What it does not check is Go's own output for these services, since
 Go has no server for them to compare against.
+
+`conformance/browser.sh` runs the rest of `examples/`: the browser tests of
+`examples/internal/browser`, where the JavaScript `swagger-client` calls the gateway from Chromium
+(through Playwright), across origins, with the OpenAPI files Go generates.
+`conformance/BrowserGateway.java` serves those files and answers CORS around the JDK adapter, as
+Go's example gateway does. All 8 tests pass; Go's spec file disables the other 2. They found a
+third difference, also fixed: `JsonFormat` leaves unset message fields out, where Go prints `null`,
+and these tests compare whole objects.
 
 CI runs all of this on every push. It fails on any failure other than the known Servlet one.
 
