@@ -396,11 +396,21 @@ public final class GrpcGateway {
   private void writeError(GatewayExchange exchange, Status status, int httpStatus, Metadata headers, Metadata trailers) {
     exchange.setStatus(httpStatus);
     if (status.getCode() == Status.Code.UNAUTHENTICATED) {
-      exchange.setHeader("WWW-Authenticate", status.getDescription() == null ? "" : status.getDescription());
+      exchange.setHeader("WWW-Authenticate", headerValue(status.getDescription() == null ? "" : status.getDescription()));
     }
     writeMetadata(exchange, headers, trailers);
     exchange.setHeader("Content-Type", Transcoder.JSON);
     write(exchange, transcoder.encodeError(status, trailers).getBytes(StandardCharsets.UTF_8));
+  }
+
+  /**
+   * A header value from upstream text (a status description is free Unicode, unlike metadata): control
+   * characters, CR and LF included, are dropped, and characters outside Latin-1 become {@code ?}.
+   */
+  static String headerValue(String text) {
+    StringBuilder out = new StringBuilder(text.length());
+    text.codePoints().filter(c -> c >= 0x20 && c != 0x7f).forEach(c -> out.append(c > 0xff ? '?' : (char) c));
+    return out.toString();
   }
 
   private static void write(GatewayExchange exchange, byte[] bytes) {

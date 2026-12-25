@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in Go, instead of failing with 500.
 - **Core:** an unknown enum name in a path or query parameter is rejected with 400, as in Go, instead
   of being dropped silently. Unknown names in JSON bodies are still ignored, as Go's `DiscardUnknown`.
+- **Core:** the `WWW-Authenticate` header, copied from an upstream `UNAUTHENTICATED` description,
+  drops control characters (CR and LF included) and replaces characters outside Latin-1, so upstream
+  text cannot split the response or break header encoding.
 - **Core:** unset message fields (and proto2 optional scalars) print as `null` when unpopulated
   fields are printed, as Go's `protojson` with `EmitUnpopulated`. `JsonFormat` left them out.
 
