@@ -293,6 +293,7 @@ types, `HttpBody` downloads, rich errors and header mapping.
 ```bash
 mvn install -DskipTests
 
+# Start each command in its own terminal, one after the other (both compile the same module).
 # Terminal 1: the gRPC server on :9090
 mvn -pl grpc-gateway-examples exec:java -Dexec.mainClass=io.github.rustlanglatam.grpcgateway.example.ExampleGrpcServer
 
