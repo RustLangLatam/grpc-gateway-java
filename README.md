@@ -142,15 +142,21 @@ service LibraryService {
 
 ### 2. Add the dependency
 
-For Spring Boot:
+For Spring Boot, from Maven Central once a version is released:
 
 ```xml
 <dependency>
   <groupId>io.github.rustlanglatam</groupId>
   <artifactId>grpc-gateway-spring-boot-starter</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.1.0</version>
 </dependency>
 ```
+
+To use a tag or commit right away, use [JitPack](https://jitpack.io/#RustLangLatam/grpc-gateway-java):
+add the `https://jitpack.io` repository and depend on
+`com.github.RustLangLatam.grpc-gateway-java:grpc-gateway-spring-boot-starter:<tag or commit>`.
+`mvn install` in a clone gives you `0.1.0-SNAPSHOT` in your local repository. Release steps are in
+[RELEASING.md](RELEASING.md).
 
 For any other stack, use `grpc-gateway-core` (and `grpc-gateway-servlet` if you run in a servlet
 container), plus a gRPC transport such as `io.grpc:grpc-netty-shaded`.
@@ -399,7 +405,7 @@ CI runs it on every push. It fails on any failure other than the known Servlet o
 - [x] Field-mask support for `PATCH` bodies (`update_mask` filled from the JSON keys).
 - [x] Cancel calls as soon as the client disconnects (Netty adapter; 29/29 on Go's suite).
 - [ ] `grpc.gateway.http-rules` property in the Spring Boot starter for service-config YAML.
-- [ ] Publication to Maven Central.
+- [ ] First release on Maven Central (publishing is set up, see [RELEASING.md](RELEASING.md)).
 - [ ] Benchmarks against the Go and Rust implementations.
 
 ## Contributing

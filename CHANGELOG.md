@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Core:** `GatewayExchange.onClientDisconnect` hook for adapters that can detect disconnects.
 - **Servlet:** real HTTP trailers for `Grpc-Trailer-*` (`GatewayExchange.setTrailers`).
 
+- **Build:** Maven Central publishing on `v*` tags (`-Prelease`: sources, javadoc, GPG, Central
+  Portal) and JitPack builds (`jitpack.yml`); see `RELEASING.md`.
+
 ### Changed
 - A path bound only to other HTTP methods returns `501` (`UNIMPLEMENTED`), as in Go, instead of `405`.
 - `HttpBody` stream chunks are followed by `\n`, and failing `HttpBody` streams end with an

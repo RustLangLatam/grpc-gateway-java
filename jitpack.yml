@@ -1,0 +1,6 @@
+# JitPack builds a tag (or commit) on first request: https://jitpack.io/#RustLangLatam/grpc-gateway-java
+jdk:
+  - openjdk21
+install:
+  - mvn -B -q versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+  - mvn -B install -DskipTests -pl '!grpc-gateway-examples'
