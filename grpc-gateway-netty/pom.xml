@@ -10,6 +10,11 @@
   </parent>
   <artifactId>grpc-gateway-netty</artifactId>
   <name>gRPC Gateway :: Netty</name>
+  <scm>
+    <connection>scm:git:https://github.com/RustLangLatam/grpc-gateway-java.git</connection>
+    <developerConnection>scm:git:git@github.com:RustLangLatam/grpc-gateway-java.git</developerConnection>
+    <url>https://github.com/RustLangLatam/grpc-gateway-java</url>
+  </scm>
 
   <dependencies>
     <dependency>

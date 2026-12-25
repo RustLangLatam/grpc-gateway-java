@@ -25,7 +25,9 @@
       <url>https://github.com/RustLangLatam</url>
     </developer>
   </developers>
-  <scm child.scm.connection.inherit.append.path="false" child.scm.developerConnection.inherit.append.path="false" child.scm.url.inherit.append.path="false">
+  <!-- Repeated in each published module: Maven would append the module name to inherited SCM URLs,
+       and flatten-maven-plugin drops <scm> that uses the child.scm.*.inherit.append.path attributes. -->
+  <scm>
     <connection>scm:git:https://github.com/RustLangLatam/grpc-gateway-java.git</connection>
     <developerConnection>scm:git:git@github.com:RustLangLatam/grpc-gateway-java.git</developerConnection>
     <url>https://github.com/RustLangLatam/grpc-gateway-java</url>
@@ -118,6 +120,31 @@
   </dependencyManagement>
 
   <build>
+    <plugins>
+      <!-- Installed and published POMs stand alone: no <parent>, every dependency version resolved.
+           Consumers then need neither this parent nor its BOM imports (JitPack does not serve the parent). -->
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>flatten-maven-plugin</artifactId>
+        <version>1.6.0</version>
+        <configuration>
+          <flattenMode>ossrh</flattenMode>
+          <updatePomFile>true</updatePomFile>
+        </configuration>
+        <executions>
+          <execution>
+            <id>flatten</id>
+            <phase>process-resources</phase>
+            <goals><goal>flatten</goal></goals>
+          </execution>
+          <execution>
+            <id>flatten-clean</id>
+            <phase>clean</phase>
+            <goals><goal>clean</goal></goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
     <pluginManagement>
       <plugins>
         <plugin>
