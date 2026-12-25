@@ -224,6 +224,7 @@ class GatewayIntegrationTest {
           send("GET", "/v1/echo/x?num=1&num=2", null),
           send("GET", "/v1/echo/x?num=abc", null),
           send("GET", "/v1/echo/x?a=1&b=2", null),
+          send("GET", "/v1/echo/x?genre=NOPE", null),
           send("POST", "/v1/echo", "{not json"),
           send("GET", "/v1/echo/x", null, "Grpc-Timeout", "soon"));
 

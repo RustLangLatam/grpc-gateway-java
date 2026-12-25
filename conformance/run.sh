@@ -58,4 +58,8 @@ for ADAPTER in ${ADAPTERS:-servlet netty}; do
     echo "  unexpected failures: ${UNEXPECTED:-suite did not run}"; tail -20 "$LOG"; STATUS=1
   fi
 done
+
+# Services Go's suite does not cover (Go has no server for them): every binding against an echo server.
+java -cp "$(cat "$WORK/cp.txt"):grpc-gateway-examples/target/classes" conformance/GoExamples.java \
+  "$WORK/go-examples.pb" 2>"$WORK/go-examples.log" || STATUS=1
 exit $STATUS

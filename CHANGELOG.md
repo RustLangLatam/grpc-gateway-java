@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Core:** a request missing a proto2 `required` field is rejected with 400 `INVALID_ARGUMENT`, as
+  in Go, instead of failing with 500.
+- **Core:** an unknown enum name in a path or query parameter is rejected with 400, as in Go, instead
+  of being dropped silently. Unknown names in JSON bodies are still ignored, as Go's `DiscardUnknown`.
+
 ### Added
+- **Conformance:** `conformance/GoExamples.java` checks every binding of the 17 Go example services
+  that Go's integration suite does not cover, against an echo server built from the descriptors.
 - **Core:** runtime HTTP/JSON to gRPC transcoding from protobuf descriptors (generated stubs or
   `FileDescriptorSet`), with no code generation step.
 - **Core:** full `google.api.http` support: all verbs, `custom`, `body`, `response_body`,

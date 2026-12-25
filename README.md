@@ -395,7 +395,25 @@ The script:
 3. loads the YAML-only rules of `UnannotatedEchoService`;
 4. runs the suite once per adapter.
 
-CI runs it on every push. It fails on any failure other than the known Servlet one.
+Go's suite covers only the 8 example services that have a Go server. The other 17 services of
+`examples/internal/proto` (`WrappersService`, `OpaqueEcommerceService`, `Camel_Case_service`,
+`GenerateUnboundMethodsEchoService`, the visibility, OpenAPI-merge and template services, ...) have
+no server and no HTTP tests in Go: most of them exist to test Go's OpenAPI generator. After the
+suite, the script also runs `conformance/GoExamples.java` on them:
+
+- an echo server built from the descriptors answers every method;
+- each of their 33 bindings gets a real HTTP request built from its template, and the values sent
+  in the path must come back;
+- value-level checks cover every wrapper type as a body (`"foo"`, `-5`, `"18446744073709551615"`,
+  ...), the opaque API's nested path variables, body fields and three kinds of stream, enum path
+  variables by name and by number, and unbound methods.
+
+Writing it found two differences from Go, both fixed: a missing proto2 `required` field in the body
+returned 500 instead of 400, and an unknown enum name in a path or query parameter was dropped
+instead of rejected with 400. What it does not check is Go's own output for these services, since
+Go has no server for them to compare against.
+
+CI runs all of this on every push. It fails on any failure other than the known Servlet one.
 
 ## Roadmap
 

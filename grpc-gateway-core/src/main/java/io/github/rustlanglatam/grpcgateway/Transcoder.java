@@ -110,16 +110,25 @@ final class Transcoder {
       // protobuf merge semantics combine them field by field.
       DynamicMessage.Builder bound = DynamicMessage.newBuilder(type);
       mergeJson(bound, params.toString());
-      builder.mergeFrom(bound.build());
+      builder.mergeFrom(bound.buildPartial());
     }
     inferUpdateMask(route, builder, body, contentType);
-    return builder.build();
+    return requireInitialized(builder);
   }
 
   /**
    * PATCH with a body field and exactly one FieldMask field: an empty mask is filled from the
    * fields present in the JSON body, so partial updates leave the other fields alone.
    */
+  /** Builds the request, rejecting a missing proto2 {@code required} field as Go's protojson does. */
+  private static DynamicMessage requireInitialized(DynamicMessage.Builder builder) {
+    if (!builder.isInitialized()) {
+      throw GatewayException.invalidArgument(
+          "required fields not set: " + builder.findInitializationErrors(), null);
+    }
+    return builder.build();
+  }
+
   private static void inferUpdateMask(Route route, DynamicMessage.Builder builder, byte[] body, String contentType) {
     if (!route.httpMethod().equals("PATCH") || route.bodyField() == null || body.length == 0 || isProtobuf(contentType)) {
       return;
@@ -153,7 +162,7 @@ final class Transcoder {
   DynamicMessage toStreamMessage(Descriptor type, JsonElement element) {
     DynamicMessage.Builder builder = DynamicMessage.newBuilder(type);
     mergeJson(builder, element.toString());
-    return builder.build();
+    return requireInitialized(builder);
   }
 
   private void mergeBody(Message.Builder builder, byte[] body, String contentType) {
@@ -177,7 +186,7 @@ final class Transcoder {
     if (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE && !field.isRepeated()) {
       Message.Builder sub = builder.newBuilderForField(field);
       mergeBody(sub, body, contentType);
-      builder.setField(field, sub.build());
+      builder.setField(field, sub.buildPartial());
       return;
     }
     if (body.length == 0) {
@@ -263,17 +272,37 @@ final class Transcoder {
       if (!obj.has(name)) {
         obj.add(name, new JsonObject());
       }
-      obj.getAsJsonObject(name).addProperty(mapKey, values.get(values.size() - 1));
+      String value = values.get(values.size() - 1);
+      checkEnum(leaf.getMessageType().findFieldByName("value"), value);
+      obj.getAsJsonObject(name).addProperty(mapKey, value);
     } else if (leaf.isRepeated()) {
       if (!obj.has(name)) {
         obj.add(name, new JsonArray());
       }
-      values.forEach(obj.getAsJsonArray(name)::add);
+      JsonArray array = obj.getAsJsonArray(name);
+      values.forEach(v -> array.add(checkEnum(leaf, v)));
     } else {
       if (values.size() > 1) {
         throw GatewayException.invalidArgument("too many values for field " + name + ": " + values, null);
       }
-      obj.addProperty(name, values.get(0));
+      obj.addProperty(name, checkEnum(leaf, values.get(0)));
+    }
+  }
+
+  /**
+   * Path and query values must name an enum value or be a number, as in Go; the JSON parser would
+   * otherwise drop an unknown name silently (it ignores unknown fields and enum values).
+   */
+  private static String checkEnum(FieldDescriptor field, String value) {
+    if (field.getJavaType() != FieldDescriptor.JavaType.ENUM || field.getEnumType().findValueByName(value) != null) {
+      return value;
+    }
+    try {
+      Integer.parseInt(value);
+      return value;
+    } catch (NumberFormatException e) {
+      throw GatewayException.invalidArgument(
+          "\"" + value + "\" is not a valid value for " + field.getEnumType().getFullName(), null);
     }
   }
 
