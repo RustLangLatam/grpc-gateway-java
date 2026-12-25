@@ -282,6 +282,7 @@ Replace the incoming rule with `GrpcGateway.builder().headerMapper(name -> ...)`
 | Builder method | Property (`grpc.gateway.*`) | Default |
 |----------------|-----------------------------|---------|
 | `channel(Channel)` | `target`, `plaintext` | — / `false` (TLS) |
+| (channel) `defaultLoadBalancingPolicy` | `load-balancing-policy` | grpc-java's `pick_first` |
 | `addService(...)` | `ServiceDescriptor` beans | — |
 | `addDescriptorSet(InputStream)` | `descriptor-sets` | — |
 | `addHttpRules(com.google.api.Http)` | — | annotations only |
@@ -293,6 +294,29 @@ Replace the incoming rule with `GrpcGateway.builder().headerMapper(name -> ...)`
 | `jsonPrinter(...)` / `jsonParser(...)` | `json.emit-unpopulated`, `json.discard-unknown`, `json.use-proto-names` | `true`, `true`, `false` |
 
 `addService(descriptor, channel)` sends one service to a different upstream.
+
+### Load balancing
+
+Balancing towards the gRPC servers is grpc-java's job, as it is grpc-go's for the Go gateway: the
+gateway sends every call through the `Channel` it was given. The default policy, `pick_first`,
+sends all traffic to **one** backend, even when the target resolves to several. To spread calls,
+resolve every backend and pick `round_robin`:
+
+```yaml
+grpc:
+  gateway:
+    target: dns:///orders-headless.shop.svc.cluster.local:9090  # Kubernetes: a headless Service
+    load-balancing-policy: round_robin
+```
+
+A regular Kubernetes `ClusterIP` Service balances TCP connections, not requests. Because gRPC keeps
+one long-lived HTTP/2 connection, all calls would land on a single pod; use a headless Service with
+`dns:///` as above. An unknown policy name stops the application at startup. For xDS, a custom
+`NameResolver` or health checking, define your own `ManagedChannel` bean named `grpcGatewayChannel`
+(or pass any `Channel` to `GrpcGateway.builder().channel(...)`).
+
+The gateway itself keeps no state between requests (each stream lives in one HTTP request), so
+replicas can sit behind any HTTP load balancer without sticky sessions.
 
 ### Security notes
 

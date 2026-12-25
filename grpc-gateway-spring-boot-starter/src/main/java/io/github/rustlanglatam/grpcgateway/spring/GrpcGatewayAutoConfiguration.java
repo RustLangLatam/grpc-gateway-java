@@ -4,6 +4,7 @@ import com.google.protobuf.util.JsonFormat;
 import io.github.rustlanglatam.grpcgateway.GrpcGateway;
 import io.grpc.Channel;
 import io.grpc.ManagedChannel;
+import io.grpc.LoadBalancerRegistry;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.ServiceDescriptor;
 import java.io.IOException;
@@ -37,6 +38,14 @@ public class GrpcGatewayAutoConfiguration {
     ManagedChannelBuilder<?> builder = ManagedChannelBuilder.forTarget(props.target());
     if (props.plaintext()) {
       builder.usePlaintext();
+    }
+    String policy = props.loadBalancingPolicy();
+    if (policy != null) {
+      if (LoadBalancerRegistry.getDefaultRegistry().getProvider(policy) == null) {
+        // grpc-java would only fail on the first call; fail at startup instead.
+        throw new IllegalArgumentException("unknown grpc.gateway.load-balancing-policy: " + policy);
+      }
+      builder.defaultLoadBalancingPolicy(policy);
     }
     return builder.build();
   }

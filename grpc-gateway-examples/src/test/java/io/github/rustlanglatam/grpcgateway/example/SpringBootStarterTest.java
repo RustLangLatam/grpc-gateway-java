@@ -2,13 +2,16 @@ package io.github.rustlanglatam.grpcgateway.example;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.rustlanglatam.grpcgateway.spring.GrpcGatewayAutoConfiguration;
 import io.grpc.Server;
 import java.io.IOException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Bean;
@@ -34,6 +37,7 @@ class SpringBootStarterTest {
   @DynamicPropertySource
   static void gatewayProperties(DynamicPropertyRegistry registry) {
     registry.add("grpc.gateway.target", () -> "localhost:" + GRPC.getPort());
+    registry.add("grpc.gateway.load-balancing-policy", () -> "round_robin");
   }
 
   @AfterAll
@@ -67,6 +71,15 @@ class SpringBootStarterTest {
 
     assertThat(r.getStatusCode().value()).isEqualTo(200);
     assertThat(r.getBody()).contains("\"title\":\"Dune\"");
+  }
+
+  @Test
+  @DisplayName("an unknown load-balancing policy fails at startup, not on the first request")
+  void unknownLoadBalancingPolicy_failsAtStartup() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(GrpcGatewayAutoConfiguration.class))
+        .withPropertyValues("grpc.gateway.target=localhost:1", "grpc.gateway.load-balancing-policy=round_robbin")
+        .run(ctx -> assertThat(ctx).getFailure().rootCause().hasMessageContaining("round_robbin"));
   }
 
   @Test

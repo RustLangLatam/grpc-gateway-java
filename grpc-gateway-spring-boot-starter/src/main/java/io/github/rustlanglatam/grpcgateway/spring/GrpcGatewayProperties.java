@@ -12,6 +12,8 @@ import org.springframework.util.unit.DataSize;
  *
  * @param target gRPC target of the upstream, e.g. {@code dns:///orders:9090}; enables the auto-configured gateway
  * @param plaintext disable TLS towards the upstream
+ * @param loadBalancingPolicy gRPC load-balancing policy across the addresses {@code target} resolves
+ *     to, e.g. {@code round_robin}; unset keeps grpc-java's {@code pick_first} (one backend at a time)
  * @param descriptorSets {@code FileDescriptorSet} files ({@code protoc --include_imports --descriptor_set_out})
  * @param services fully-qualified proto service names to expose; empty exposes all
  * @param unboundMethods expose methods without {@code google.api.http} as {@code POST /pkg.Service/Method}
@@ -23,6 +25,7 @@ import org.springframework.util.unit.DataSize;
 public record GrpcGatewayProperties(
     String target,
     @DefaultValue("false") boolean plaintext,
+    String loadBalancingPolicy,
     List<Resource> descriptorSets,
     List<String> services,
     @DefaultValue("false") boolean unboundMethods,

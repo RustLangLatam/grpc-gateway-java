@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WWW-Authenticate` on `UNAUTHENTICATED`, empty client streams, and `"details": []` in error bodies.
 - **Netty:** new `grpc-gateway-netty` module (`GrpcGatewayChannelInitializer`) that cancels the
   upstream call as soon as the client disconnects; passes all 29 tests of Go's suite.
+- **Spring Boot:** `grpc.gateway.load-balancing-policy` (e.g. `round_robin`), validated at startup.
 - **Core:** `GatewayExchange.onClientDisconnect` hook for adapters that can detect disconnects.
 - **Servlet:** real HTTP trailers for `Grpc-Trailer-*` (`GatewayExchange.setTrailers`).
 
