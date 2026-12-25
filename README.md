@@ -223,8 +223,9 @@ Custom adapters (Vert.x, Helidon, ...) need about 60 lines: see `ServletExchange
 **Client disconnects.** Servlet containers (tested on Tomcat 10.1 and Jetty 12, sync and async) and
 the JDK server only notice a closed connection when they write to it. So a unary call whose client
 leaves keeps running until it completes or reaches its deadline; streams stop at their next write.
-The Netty adapter watches the connection and cancels the upstream call immediately. Use it, or set
-`max-timeout`, where abandoned long calls are costly.
+The Netty adapter watches the connection and cancels the upstream call immediately. It costs
+something: it reads the whole request body before calling upstream, so a client stream starts only
+once the client has sent everything. Use it, or set `max-timeout`, where abandoned long calls are costly.
 
 ## HTTP Mapping Reference
 
@@ -297,10 +298,10 @@ Replace the incoming rule with `GrpcGateway.builder().headerMapper(name -> ...)`
 
 ### Load balancing
 
-Balancing towards the gRPC servers is grpc-java's job, as it is grpc-go's for the Go gateway: the
-gateway sends every call through the `Channel` it was given. The default policy, `pick_first`,
-sends all traffic to **one** backend, even when the target resolves to several. To spread calls,
-resolve every backend and pick `round_robin`:
+Out of the box, all gateway traffic goes to **one** gRPC backend, even if `target` resolves to ten.
+That is grpc-java's default policy, `pick_first`. The gateway does no balancing of its own: every
+call goes through the `Channel` it was given, just as the Go gateway relies on grpc-go. To spread
+calls, resolve every backend and pick `round_robin`:
 
 ```yaml
 grpc:
@@ -309,14 +310,22 @@ grpc:
     load-balancing-policy: round_robin
 ```
 
-A regular Kubernetes `ClusterIP` Service balances TCP connections, not requests. Because gRPC keeps
-one long-lived HTTP/2 connection, all calls would land on a single pod; use a headless Service with
-`dns:///` as above. An unknown policy name stops the application at startup. For xDS, a custom
-`NameResolver` or health checking, define your own `ManagedChannel` bean named `grpcGatewayChannel`
-(or pass any `Channel` to `GrpcGateway.builder().channel(...)`).
+On Kubernetes the headless Service matters. A `ClusterIP` Service balances TCP connections, not
+requests, and gRPC keeps one HTTP/2 connection open for a long time, so every call would reach the
+same pod.
 
-The gateway itself keeps no state between requests (each stream lives in one HTTP request), so
-replicas can sit behind any HTTP load balancer without sticky sessions.
+`round_robin` over DNS has a catch: grpc-java resolves the name again only when a connection fails.
+Pods added by a scale-up get no traffic until then. Set `maxConnectionAge` on the gRPC servers
+(`ServerBuilder.maxConnectionAge(...)`) so connections are recycled and the gateway re-resolves.
+Without it, the load stays on the pods that existed at startup.
+
+An unknown policy name stops the application at startup. For xDS, a custom `NameResolver` or health
+checking, define your own `ManagedChannel` bean named `grpcGatewayChannel`, or pass any `Channel`
+to `GrpcGateway.builder().channel(...)`.
+
+In front of the gateway, nothing special is needed: it keeps no state between requests, and each
+stream lives in one HTTP request. Replicas can therefore sit behind any HTTP load balancer, without
+sticky sessions.
 
 ### Security notes
 
@@ -325,8 +334,8 @@ replicas can sit behind any HTTP load balancer without sticky sessions.
 - Like grpc-gateway, request bodies are parsed as JSON whatever their `Content-Type`. If upstream
   services trust forwarded cookies, enable CSRF protection and CORS in your framework (Spring Security, ...).
 - Request threads block on the upstream call. Except on the Netty adapter, a unary call whose
-  client disconnects keeps running until it completes or hits its deadline. Set `max-timeout` on public endpoints, and prefer
-  virtual threads (`spring.threads.virtual.enabled=true`).
+  client disconnects keeps running until it completes or hits its deadline. Set `max-timeout` on
+  public endpoints, and prefer virtual threads (`spring.threads.virtual.enabled=true`).
 
 ## Examples
 
@@ -354,29 +363,33 @@ the JDK adapter and Spring Boot.
 
 ## Go Conformance
 
-[`conformance/run.sh`](conformance/run.sh) runs the integration suite of
-[grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway/tree/main/examples/internal/integration)
-against this gateway. It clones the Go repository, compiles its example protos (`a_bit_of_everything`,
-`echo_service`, `flow_combination`, `stream`, `response_body_service`, `non_standard_names`,
-`excess_body`, ...) into a descriptor set, and serves them through the Servlet adapter on Tomcat.
-It also loads the YAML-only `UnannotatedEchoService` rules. Go's example gRPC server is the upstream
-and Go's tests are the client.
-
-```bash
-mvn install -DskipTests && ./conformance/run.sh   # needs go and git
-```
-
-The suite runs once per adapter (`ADAPTERS="servlet netty"` by default):
-
-| Adapter | Go tests passed |
-|---------|-----------------|
+| Adapter | Tests of Go's suite passed |
+|---------|----------------------------|
 | Netty (`grpc-gateway-netty`) | **29 / 29** |
 | Servlet on Tomcat (`grpc-gateway-servlet`) | 28 / 29 |
 
-The Servlet adapter fails only `TestExcessBody`, which expects the upstream call to be cancelled
-while a disconnected client is still waiting for a unary response (see
-[Client disconnects](#framework-integration)). CI runs the suite on every push, and the script fails on
-any failure other than that known one.
+These are the tests of the
+[Go integration suite](https://github.com/grpc-ecosystem/grpc-gateway/tree/main/examples/internal/integration),
+unchanged. Go's example gRPC server is the upstream, Go's tests are the client, and this gateway
+sits between them in place of Go's. Servlet fails `TestExcessBody`: it expects the upstream call to
+be cancelled while a disconnected client is still waiting for a unary response, which Servlet
+containers cannot detect (see [Client disconnects](#framework-integration)).
+
+To reproduce it (needs `go` and `git`):
+
+```bash
+mvn install -DskipTests && ./conformance/run.sh   # ADAPTERS="servlet netty" by default
+```
+
+The script:
+
+1. clones grpc-gateway at a pinned commit;
+2. compiles its example protos into a descriptor set (`a_bit_of_everything`, `echo_service`,
+   `flow_combination`, `stream`, `response_body_service`, `non_standard_names`, `excess_body`, ...);
+3. loads the YAML-only rules of `UnannotatedEchoService`;
+4. runs the suite once per adapter.
+
+CI runs it on every push. It fails on any failure other than the known Servlet one.
 
 ## Roadmap
 
